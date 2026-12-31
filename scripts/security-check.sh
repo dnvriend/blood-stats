@@ -41,7 +41,28 @@ if [[ -f "app.vbf.json" ]]; then
     echo "OK: zero synchronous/blocking CLI calls in app.vbf.json"
 fi
 
-# 4. Run gitleaks if installed
+# 4. Run Visual Blood static syntax & UI-loop safety validator if installed
+VB_BIN=""
+if command -v visual-blood >/dev/null 2>&1; then
+    VB_BIN="$(command -v visual-blood)"
+elif [[ -x "${HOME}/.local/bin/visual-blood" ]]; then
+    VB_BIN="${HOME}/.local/bin/visual-blood"
+fi
+if [[ -n "$VB_BIN" && -f "app.vbf.json" ]]; then
+    VB_OUT="$("$VB_BIN" check app.vbf.json)"
+    if ! printf '%s' "$VB_OUT" | grep -qE '"ok"[[:space:]]*:[[:space:]]*true([^a-zA-Z0-9_]|$)' || \
+       ! printf '%s' "$VB_OUT" | grep -qE '"errors"[[:space:]]*:[[:space:]]*0([^0-9]|$)' || \
+       ! printf '%s' "$VB_OUT" | grep -qE '"warnings"[[:space:]]*:[[:space:]]*0([^0-9]|$)'; then
+        echo "FAIL: visual-blood check app.vbf.json reported errors or UI-loop warnings:" >&2
+        echo "$VB_OUT" >&2
+        exit 1
+    fi
+    echo "OK: visual-blood check app.vbf.json (0 errors, 0 UI-loop warnings)"
+else
+    echo "WARN: visual-blood not installed (skipping static UI-loop check)"
+fi
+
+# 5. Run gitleaks if installed
 if command -v gitleaks >/dev/null 2>&1; then
     gitleaks detect --no-git --source . --config .gitleaks.toml --redact >/dev/null
     echo "OK: gitleaks clean"
