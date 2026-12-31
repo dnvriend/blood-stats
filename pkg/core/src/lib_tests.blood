@@ -1,6 +1,6 @@
 namespace blood_stats_core
 
-// Unit tests for blood_stats_core v0.2.2 (`caps: []`, run with `blood test --guard`).
+// Unit tests for blood_stats_core v0.3.0 (`caps: []`, run with `blood test --guard`).
 
 fn sample_telemetry_json() -> str {
     """
@@ -1074,4 +1074,138 @@ issuer= /C=US/O=Google Trust Services/CN=WR2
     let (f_smtp, f_dns, f_imap) = parse_smtp_combined_async_output("Connection refused\n", now_s)
     assert !f_smtp.connected && f_smtp.error_msg.contains("Connection refused") && f_smtp.latency_ms == 0
     assert f_dns.mx_count == 0 && !f_imap.ok
+}
+
+test "v0.3.0 Full Collapse Mode, independent enabled vs show_in_bar flags, hide_in_bar_extensions, and backward-compatible JSON" {
+    // 1. Defaults & backward compatibility with older v0.2.2 config JSON (no collapse_mode / hide_in_bar_extensions)
+    let legacy_json = """
+{
+  "poll_ms": 1000,
+  "combined_mode": false,
+  "disabled_extensions": ["cloudlens"],
+  "modules": [
+    {"id": "cpu", "enabled": true, "widget_kind": "sparkline", "show_title": true, "show_in_bar": true, "order": 0}
+  ]
+}
+"""
+    let legacy = parse_config_json(legacy_json)
+    assert !legacy.collapse_mode
+    assert legacy.hide_in_bar_extensions.is_empty()
+    assert legacy.modules.len() == 9u64
+    assert is_ext_shown_in_bar(legacy, "plasma")
+    assert is_ext_shown_in_bar(legacy, "cloudlens")
+    assert is_extension_disabled(legacy, "cloudlens")
+
+    // 2. Toggle collapse_mode & independent hide_in_bar_extensions
+    let cfg = default_config()
+    assert !cfg.collapse_mode
+    assert toggle_collapse_mode(mut cfg)
+    assert cfg.collapse_mode
+    assert !toggle_collapse_mode(mut cfg)
+    assert !cfg.collapse_mode
+    assert toggle_collapse_mode(mut cfg)
+
+    assert is_ext_shown_in_bar(cfg, "plasma")
+    assert is_ext_shown_in_bar(cfg, "")
+    set_ext_shown_in_bar(mut cfg, "Plasma", false)
+    assert !is_ext_shown_in_bar(cfg, "plasma")
+    assert !is_extension_disabled(cfg, "plasma")
+    set_ext_shown_in_bar(mut cfg, "newsfeed", false)
+    assert !is_ext_shown_in_bar(cfg, "newsfeed")
+    set_ext_shown_in_bar(mut cfg, "plasma", true)
+    assert is_ext_shown_in_bar(cfg, "plasma")
+    assert !is_ext_shown_in_bar(cfg, "newsfeed")
+
+    // 3. Independent enabled vs show_in_bar per hardware module + bulk bar icon toggles
+    set_module_flags(mut cfg, "gpu", ModuleFlags { enabled: true, show_in_bar: false })
+    let gpu_m = find_module_config(cfg, "gpu")
+    assert gpu_m.enabled && !gpu_m.show_in_bar
+    set_module_flags(mut cfg, "disk", ModuleFlags { enabled: true, show_in_bar: false })
+    assert find_module_config(cfg, "disk").enabled && !find_module_config(cfg, "disk").show_in_bar
+    set_module_flags(mut cfg, "sensors", ModuleFlags { enabled: false, show_in_bar: true })
+    assert !find_module_config(cfg, "sensors").enabled && find_module_config(cfg, "sensors").show_in_bar
+    // Empty module ID is ignored safely; custom module ID is appended cleanly
+    set_module_flags(mut cfg, "  ", ModuleFlags { enabled: true, show_in_bar: false })
+    assert cfg.modules.len() == 9u64
+
+    let matrix = module_status_matrix_text(cfg)
+    assert matrix.contains("CPU: [ON] [Bar Icon: ON]")
+    assert matrix.contains("GPU: [ON] [Bar Icon: OFF]")
+    assert matrix.contains("Disk: [ON] [Bar Icon: OFF]")
+    assert matrix.contains("Sensors: [OFF] [Bar Icon: OFF]")
+    assert matrix.contains("Clock: [OFF] [Bar Icon: OFF]")
+
+    // JSON round-trip preserves collapse_mode, hide_in_bar_extensions, and independent flags
+    let encoded = encode_config_json(cfg)
+    let decoded = parse_config_json(encoded)
+    assert decoded == cfg
+    assert decoded.collapse_mode
+    assert !is_ext_shown_in_bar(decoded, "newsfeed")
+    assert find_module_config(decoded, "gpu").enabled && !find_module_config(decoded, "gpu").show_in_bar
+
+    // Bulk hide all metric icons preserves enabled flags; bulk show restores enabled ones only
+    set_all_modules_bar_icons(mut cfg, false)
+    for m in ordered_modules(cfg) {
+        assert !m.show_in_bar
+    }
+    assert find_module_config(cfg, "cpu").enabled
+    assert !find_module_config(cfg, "sensors").enabled
+    set_all_modules_bar_icons(mut cfg, true)
+    assert find_module_config(cfg, "cpu").show_in_bar
+    assert find_module_config(cfg, "gpu").show_in_bar
+    assert find_module_config(cfg, "disk").show_in_bar
+    assert !find_module_config(cfg, "sensors").show_in_bar
+    assert !find_module_config(cfg, "clock").show_in_bar
+
+    // 4. Full Collapse Mode menu-bar title, tooltip & all 9 hardware metric summaries
+    let snap = parse_telemetry_json(sample_telemetry_json())
+    let base_cfg = default_config()
+    assert collapse_bar_title(snap, base_cfg, 0) == "43%"
+    assert collapse_bar_title(snap, base_cfg, 2) == "!2"
+    let no_cpu_cfg = base_cfg.clone()
+    set_module_flags(mut no_cpu_cfg, "cpu", ModuleFlags { enabled: false, show_in_bar: false })
+    assert collapse_bar_title(snap, no_cpu_cfg, 0) == ""
+    let paused_cfg = base_cfg.clone()
+    paused_cfg.paused = true
+    assert collapse_bar_title(snap, paused_cfg, 3) == "||"
+
+    let tip = collapse_bar_tooltip(snap, base_cfg, 4)
+    assert tip.contains("7 stats, 4 ext") && tip.contains("CPU 43%") && tip.contains("GPU 28%") && tip.contains("RAM 65%")
+    let tip_p = collapse_bar_tooltip(snap, paused_cfg, 2)
+    assert tip_p.contains("PAUSED")
+
+    let (t_cpu, b_cpu, d_cpu) = collapse_hw_metric_summary("cpu", snap, base_cfg)
+    assert t_cpu == "CPU" && b_cpu == "42.5%" && d_cpu.contains("62.5°C") && d_cpu.contains("14.8W")
+    let (t_gpu, b_gpu, d_gpu) = collapse_hw_metric_summary("gpu", snap, base_cfg)
+    assert t_gpu == "GPU" && b_gpu == "28.0%" && d_gpu.contains("2048.0 MB") && d_gpu.contains("54.0°C")
+    let (t_ram, b_ram, d_ram) = collapse_hw_metric_summary("ram", snap, base_cfg)
+    assert t_ram == "Memory" && b_ram == "65.0%" && d_ram.contains("41.6 GB / 64.0 GB")
+    let (t_net, b_net, d_net) = collapse_hw_metric_summary("net", snap, base_cfg)
+    assert t_net == "Network" && b_net == "↓5.0M ↑800K" && d_net.contains("en0") && d_net.contains("11.4 ms")
+    let (t_disk, b_disk, d_disk) = collapse_hw_metric_summary("disk", snap, base_cfg)
+    assert t_disk == "Storage & Disk" && b_disk == "46% used" && d_disk.contains("15.0 MB/s") && d_disk.contains("free")
+    let (t_bat, b_bat, d_bat) = collapse_hw_metric_summary("battery", snap, base_cfg)
+    assert t_bat == "Battery & Power" && b_bat == "78%" && d_bat.contains("On Battery") && d_bat.contains("Health 99%")
+    let desk = snap.clone()
+    desk.battery_present = false
+    let (_, b_desk, _) = collapse_hw_metric_summary("battery", desk, base_cfg)
+    assert b_desk == "AC Desktop"
+    let (t_sen, b_sen, d_sen) = collapse_hw_metric_summary("sensors", snap, base_cfg)
+    assert t_sen == "Sensors & Power" && b_sen == "63°C" && d_sen.contains("26.2 W")
+    let (t_bt, b_bt, d_bt) = collapse_hw_metric_summary("bluetooth", snap, base_cfg)
+    assert t_bt == "Bluetooth" && b_bt == "45% (2)" && d_bt.contains("AirPods Pro") && d_bt.contains("+1 more")
+    let no_bt = snap.clone()
+    no_bt.bluetooth_devices = []
+    let (_, b_nobt, _) = collapse_hw_metric_summary("bluetooth", no_bt, base_cfg)
+    assert b_nobt == "Idle"
+    let (t_clk, b_clk, d_clk) = collapse_hw_metric_summary("clock", snap, base_cfg)
+    assert t_clk == "World Clock" && b_clk == "UTC (UTC)" && d_clk.contains("NYC (UTC-5)")
+    let (t_unk, b_unk, _) = collapse_hw_metric_summary("mystery", snap, base_cfg)
+    assert t_unk == "MYSTERY" && b_unk == "-"
+
+    // Overview table marks enabled + hidden-bar-icon modules as "dropdown"
+    let ov_cfg = base_cfg.clone()
+    set_module_flags(mut ov_cfg, "gpu", ModuleFlags { enabled: true, show_in_bar: false })
+    let ov_rows = format_overview_rows(snap, 1767233700i64, ov_cfg)
+    assert ov_rows[1][1] == "dropdown"
 }

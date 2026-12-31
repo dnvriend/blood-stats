@@ -2,13 +2,21 @@
 
 Open-source (**MIT**) native macOS menu-bar hardware monitor and extensible telemetry suite built **100% in pure [Blood](https://github.com/anomalyco/blood) `0.0.28`** using [Visual Blood](https://github.com/dnvriend/visual-blood) and [BloodSwiftKit `v0.17.0`](https://github.com/dnvriend/blood-swift-kit).
 
-Inspired by the MIT-licensed [`exelban/stats`](https://github.com/exelban/stats), BloodStats combines zero-subprocess native macOS & Apple Silicon hardware telemetry with an open, language-agnostic **`bloodstats.extension.v1`** plugin ecosystem — driving either **N independent top-right `NSStatusItem` Retina widgets** or a **single unified Combined Mode pill**, each with rich declarative SwiftUI `NSPopover` dashboards, from one tiny signed native arm64 `.app` bundle.
+Inspired by the MIT-licensed [`exelban/stats`](https://github.com/exelban/stats), BloodStats combines zero-subprocess native macOS & Apple Silicon hardware telemetry with an open, language-agnostic **`bloodstats.extension.v1`** plugin ecosystem — driving **N independent top-right `NSStatusItem` Retina widgets**, a **Combined Mode pill**, or **Full Collapse Mode (one single compact menu-bar icon with a scrollable vertical dropdown & inline drill-in)**, each with rich declarative SwiftUI `NSPopover` dashboards, from one tiny signed native arm64 `.app` bundle.
 
 ---
 
-## Highlights (v0.2.2)
+## Highlights (v0.3.0)
 
-- **Zero-Lag 1 s Native Refresh & 100% Off-Thread Async Extension Engine (`BloodSwiftKit v0.17.0`)**:
+- **Full Collapse Mode (`collapse_mode`) — Notch-Friendly Single Menu-Bar Icon**:
+  - Collapse **all enabled basic hardware stats + all enabled built-in & external extensions** into **one single compact top-right menu-bar icon** (`12%` / `!N` alert indicator / `||` paused), reclaiming horizontal menu-bar space on MacBook Pro notched displays.
+  - Clicking the single icon opens a **scrollable vertical dropdown** listing every enabled basic stat (`CPU`, `GPU`, `Memory`, `Network`, `Disk`, `Battery`, `Sensors`, `Bluetooth`, `Clock`) and every enabled plugin/extension with live status badges, summary lines, quick action buttons, and inline **`Details ▸`** drill-in (with a **`← All Stats`** back button and 1-click **`Expand Bar`** / **`Collapse`** switching).
+- **Independent Per-Metric Disable (`enabled`) & Menu-Bar GUI Icon Toggle (`show_in_bar`)**:
+  - Independently enable/disable **each of the 9 basic stats** (`enabled`) AND independently toggle its top-right menu-bar GUI icon (`show_in_bar`) without losing it in the vertical dropdown or Dashboard — plus one-click **`Hide All Metric Icons`** and **`Show All Enabled Icons`** bulk buttons in Settings.
+  - Independently toggle menu-bar GUI icons for **every built-in & external extension** (`hide_in_bar_extensions`) in Extensions Config, with live `[ON · Icon ON]` / `[ON · Icon OFF]` / `[OFF]` badges.
+  - **Guaranteed Fallback Access**: even if every hardware module and extension icon is hidden in expanded mode, BloodStats automatically keeps one minimal fallback menu-bar icon open to the vertical dropdown so you never lose access to the app.
+  - **Zero-Clipping Popover Layout**: pinned fixed-height action bars and footers keep bottom controls visible across every popover while tables, charts, and logs scroll cleanly inside.
+- **Zero-Lag 1 s Native Refresh & 100% Off-Thread Async Extension Engine (`BloodSwiftKit v0.17.1`)**:
   - **0 synchronous blocking calls on the macOS UI loop** — every built-in probe (`plasma`, `newsfeed`, `cloudlens`, `smtp_email`), external extension scraper (`BLOODSTATS_ASYNC=1`), popover action, and app launch executes asynchronously on a concurrent background GCD worker pool with per-extension in-flight deduplication and configurable `timeout_ms`.
   - Background GCD hardware telemetry sampler (`mac_telemetry_json()` reads a pre-encoded snapshot in `<0.05 ms` on the UI thread), lazy per-slot `NSPopover` views, pre-rasterized 2× Retina menu-bar bitmaps, and in-memory config/manifest caching keep steady-state CPU under **~1%** at 1 s refresh.
   - Progressive startup renders the menu bar instantaneously and populates extension widgets smoothly as each background job finishes.
@@ -82,17 +90,17 @@ Then open **Extensions Config…** → **Reload Discovery** in BloodStats to see
 blood-stats/
 ├── workspace.blood                 # Blood 0.0.28 workspace (pkg/core)
 ├── Makefile                        # Fail-fast make pipeline & /Applications install
-├── app.vbf.json                    # 3-form Visual Blood v0.2.2 app (100% async UI loop)
+├── app.vbf.json                    # 3-form Visual Blood v0.3.0 app (Full Collapse Mode + 100% async UI loop)
 ├── pkg/core/                       # blood_stats_core (strictly caps: [], zero I/O, zero unsafe)
 │   └── src/
-│       ├── lib.blood               # Config schema, module ordering, secondary layers, formatters
+│       ├── lib.blood               # Config schema, collapse_mode, independent bar-icon flags, ordering & formatters
 │       ├── telemetry.blood         # Deep Apple Silicon & macOS telemetry decoder & world clocks
 │       ├── history.blood           # 30-sample rolling ring buffers & Swift Charts points
 │       ├── extension_api.blood     # bloodstats.extension.v1 engine + built-in plasma extension
 │       ├── newsfeed.blood          # Pure-Blood RSS 2.0 / Atom / JSON Feed built-in extension
 │       ├── cloudlens.blood         # Pure-Blood CloudLens Well-Architected built-in extension
 │       ├── smtp_email.blood        # Pure-Blood SMTP/TLS/DNS/IMAPS Checker built-in extension
-│       ├── formatters.blood        # BarSlotSpec, multi-layer stacking & Combined Mode builders
+│       ├── formatters.blood        # BarSlotSpec, Full Collapse Mode summaries, multi-layer stacking & Combined Mode
 │       └── lib_tests.blood         # blood test --guard unit test suite
 ├── docs/EXTENSION_API.md           # Third-party bloodstats.extension.v1 specification
 ├── examples/extensions/            # Copy-pasteable Shell & Blood 0.0.28 starter extensions

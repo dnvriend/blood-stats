@@ -1,6 +1,6 @@
 namespace blood_stats_core
 
-// Pure configuration model, JSON codec, and formatting helpers for BloodStats v0.2.2.
+// Pure configuration model, JSON codec, and formatting helpers for BloodStats v0.3.0.
 // Strictly `caps: []` — zero I/O, zero `unsafe`.
 
 pub const EXTENSION_API_VERSION: str = "bloodstats.extension.v1"
@@ -11,6 +11,13 @@ pub const COLOR_AMBER: str = "#F59E0B"
 pub const COLOR_RED: str = "#EF4444"
 pub const COLOR_PURPLE: str = "#A855F7"
 pub const COLOR_SLATE: str = "#64748B"
+
+/// Independent enable & menu-bar icon flags for a hardware stat module.
+@derive(std.Json, Eq, Copy)
+pub struct ModuleFlags {
+    pub enabled: bool = true
+    pub show_in_bar: bool = true
+}
 
 /// Per-hardware-module configuration persisted in `~/.config/blood-stats/config.json`.
 @derive(std.Json, Eq)
@@ -47,6 +54,8 @@ pub struct BloodStatsConfig {
     pub battery_low_pct: i64 = 15
     pub extensions_dir: str = ""
     pub disabled_extensions: Vec<str> = []
+    pub hide_in_bar_extensions: Vec<str> = []
+    pub collapse_mode: bool = false
     pub combined_mode: bool = false
     pub net_interface: str = "auto"
     pub net_public_ip_enabled: bool = false
@@ -229,13 +238,19 @@ pub fn sorted_modules(mods: Vec<ModuleConfig>) -> Vec<ModuleConfig> {
     out
 }
 
+/// Return configured hardware modules (backfilling defaults if empty) in ascending `order`.
+pub fn ordered_modules(cfg: BloodStatsConfig) -> Vec<ModuleConfig> {
+    let base = if cfg.modules.is_empty() { default_modules() } else { cfg.modules.clone() }
+    sorted_modules(base)
+}
+
 /// Move `mod_id` up (`delta < 0`) or down (`delta > 0`) in menu-bar display order.
 pub fn move_module_order(mut cfg: BloodStatsConfig, mod_id: str, delta: i64) -> bool {
     if delta == 0 {
         return false
     }
     let want = mod_id.trim().lower()
-    let list = if cfg.modules.is_empty() { default_modules() } else { sorted_modules(cfg.modules) }
+    let list = ordered_modules(cfg)
     let pos: i64 = -1
     let i: u64 = 0u64
     while i < list.len() {
@@ -354,6 +369,114 @@ pub fn set_extension_enabled(mut cfg: BloodStatsConfig, ext_id: str, enabled: bo
         kept.push(want)
     }
     cfg.disabled_extensions = kept
+}
+
+/// True if `ext_id` should render its own menu-bar GUI icon in expanded mode
+/// (independent of whether the extension is enabled in the vertical dropdown / dashboard).
+pub fn is_ext_shown_in_bar(cfg: BloodStatsConfig, ext_id: str) -> bool {
+    let want = ext_id.trim().lower()
+    if want.is_empty() {
+        return true
+    }
+    for h in cfg.hide_in_bar_extensions {
+        if h.trim().lower() == want {
+            return false
+        }
+    }
+    true
+}
+
+/// Independently show or hide an extension's menu-bar GUI icon inside `cfg.hide_in_bar_extensions`.
+pub fn set_ext_shown_in_bar(mut cfg: BloodStatsConfig, ext_id: str, shown: bool) {
+    let want = ext_id.trim().lower()
+    let kept: Vec<str> = []
+    for h in cfg.hide_in_bar_extensions {
+        if h.trim().lower() != want {
+            kept.push(h.clone())
+        }
+    }
+    if !shown && !want.is_empty() {
+        kept.push(want)
+    }
+    cfg.hide_in_bar_extensions = kept
+}
+
+/// Independently set `enabled` and `show_in_bar` for a basic hardware stat module.
+/// Disabling `enabled` turns the stat off completely; disabling `show_in_bar` while
+/// `enabled == true` hides only its menu-bar icon while keeping it active in vertical dropdown & dashboard.
+pub fn set_module_flags(mut cfg: BloodStatsConfig, mod_id: str, flags: ModuleFlags) {
+    let want = mod_id.trim().lower()
+    if want.is_empty() {
+        return
+    }
+    if cfg.modules.is_empty() {
+        cfg.modules = default_modules()
+    }
+    let i: u64 = 0u64
+    while i < cfg.modules.len() {
+        if cfg.modules[i].id.trim().lower() == want {
+            cfg.modules[i].enabled = flags.enabled
+            cfg.modules[i].show_in_bar = flags.show_in_bar
+            return
+        }
+        i = i + 1u64
+    }
+    let item = find_module_config(cfg, want)
+    item.enabled = flags.enabled
+    item.show_in_bar = flags.show_in_bar
+    item.order = cfg.modules.len().to_i64()
+    cfg.modules.push(item)
+}
+
+/// Bulk-update menu-bar GUI icons across all hardware modules without changing `enabled`.
+/// When `show_enabled_only` is `false`, hides all metric icons (`show_in_bar = false`);
+/// when `true`, shows icons for every currently enabled module (`show_in_bar = m.enabled`).
+pub fn set_all_modules_bar_icons(mut cfg: BloodStatsConfig, show_enabled_only: bool) {
+    if cfg.modules.is_empty() {
+        cfg.modules = default_modules()
+    }
+    let i: u64 = 0u64
+    while i < cfg.modules.len() {
+        cfg.modules[i].show_in_bar = if show_enabled_only { cfg.modules[i].enabled } else { false }
+        i = i + 1u64
+    }
+}
+
+/// Toggle Full Collapse Mode (`cfg.collapse_mode`) and return the new state.
+pub fn toggle_collapse_mode(mut cfg: BloodStatsConfig) -> bool {
+    cfg.collapse_mode = !cfg.collapse_mode
+    cfg.collapse_mode
+}
+
+fn module_matrix_name(mod_id: str) -> str {
+    match mod_id.trim().lower() {
+        "cpu" => "CPU",
+        "gpu" => "GPU",
+        "ram" => "Memory",
+        "net" => "Network",
+        "disk" => "Disk",
+        "battery" => "Battery",
+        "sensors" => "Sensors",
+        "bluetooth" => "Bluetooth",
+        "clock" => "Clock",
+        _ => mod_id.trim().upper(),
+    }
+}
+
+/// Clean multi-line status matrix of all 9 basic stats showing `[ON/OFF]` and `[Bar Icon: ON/OFF]`.
+pub fn module_status_matrix_text(cfg: BloodStatsConfig) -> str {
+    let ordered = ordered_modules(cfg)
+    let out = ""
+    let i: u64 = 0u64
+    while i < ordered.len() {
+        let m = ordered[i]
+        let en_tag = if m.enabled { "ON" } else { "OFF" }
+        let bar_tag = if m.enabled && m.show_in_bar { "ON" } else { "OFF" }
+        let line = "${module_matrix_name(m.id)}: [${en_tag}] [Bar Icon: ${bar_tag}]"
+        out = if i == 0u64 { line } else { "${out}\n${line}" }
+        i = i + 1u64
+    }
+    out
 }
 
 /// Decode persisted JSON config, normalizing missing defaults and safe bounds.

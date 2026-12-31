@@ -1,7 +1,7 @@
 namespace blood_stats_core
 
 // Unified menu-bar `BarSlotSpec` builders for all 9 built-in hardware modules,
-// multi-layer composite widgets, Combined Mode, and `bloodstats.extension.v1` extensions (`caps: []`).
+// multi-layer composite widgets, Combined Mode, Full Collapse Mode, and `bloodstats.extension.v1` extensions (`caps: []`).
 
 /// Single visual layer inside a composite menu-bar widget (matches `blood_swift_kit.WidgetLayer`).
 @derive(std.Json, Eq)
@@ -1017,8 +1017,7 @@ pub fn build_all_hw_slots(
     epoch_secs: i64,
     cfg: BloodStatsConfig
 ) -> Vec<BarSlotSpec> {
-    let base_mods = if cfg.modules.is_empty() { default_modules() } else { cfg.modules.clone() }
-    let ordered = sorted_modules(base_mods)
+    let ordered = ordered_modules(cfg)
     let slots: Vec<BarSlotSpec> = []
     for m in ordered {
         let id = m.id.trim().lower()
@@ -1036,6 +1035,188 @@ pub fn build_all_hw_slots(
         }
     }
     slots
+}
+
+// MARK: - Full Collapse Mode Formatters (Single Menu-Bar Icon + Vertical Dropdown)
+
+/// Ultra-compact menu-bar title for Full Collapse Mode (`""`, `"12%"`, `"!2"` on alerts, `"||"` when paused).
+pub fn collapse_bar_title(
+    snap: SystemTelemetry,
+    cfg: BloodStatsConfig,
+    ext_alert_count: i64
+) -> str {
+    if cfg.paused {
+        return "||"
+    }
+    let hw_alerts = evaluate_hw_alerts(snap, cfg).len().to_i64()
+    let ext_n = if ext_alert_count > 0 { ext_alert_count } else { 0 }
+    let total_alerts = hw_alerts + ext_n
+    if total_alerts > 0 {
+        return "!${total_alerts}"
+    }
+    if find_module_config(cfg, "cpu").enabled {
+        let cpu_i = (clamp_pct(snap.cpu_total_pct) + 0.5).to_i64()
+        return "${cpu_i}%"
+    }
+    ""
+}
+
+/// Concise hover tooltip for the single Full Collapse Mode menu-bar icon.
+pub fn collapse_bar_tooltip(
+    snap: SystemTelemetry,
+    cfg: BloodStatsConfig,
+    active_ext_count: i64
+) -> str {
+    let hw_n: i64 = 0
+    for m in ordered_modules(cfg) {
+        if m.enabled {
+            hw_n = hw_n + 1
+        }
+    }
+    let ext_n = if active_ext_count > 0 { active_ext_count } else { 0 }
+    let cpu_i = (clamp_pct(snap.cpu_total_pct) + 0.5).to_i64()
+    let gpu_i = (clamp_pct(snap.gpu_util_pct) + 0.5).to_i64()
+    let ram_i = (clamp_pct(snap.ram_used_pct) + 0.5).to_i64()
+    let peak_t = max_temp_c(snap)
+    let prefix = if cfg.paused {
+        "BloodStats (Collapsed · PAUSED)"
+    } else {
+        "BloodStats (Collapsed · ${hw_n} stats, ${ext_n} ext)"
+    }
+    "${prefix} — CPU ${cpu_i}% · GPU ${gpu_i}% · RAM ${ram_i}% · ${fmt_fixed_1(peak_t)}°C"
+}
+
+fn collapse_cpu_summary(snap: SystemTelemetry) -> (str, str, str) {
+    let pct = clamp_pct(snap.cpu_total_pct)
+    let detail = "User ${fmt_fixed_1(snap.cpu_user_pct)}% · Sys ${fmt_fixed_1(snap.cpu_system_pct)}% · Load ${fmt_fixed_1(snap.load_1)}"
+    if snap.cpu_temp_c > 0.0 {
+        detail = "${detail} · ${fmt_fixed_1(snap.cpu_temp_c)}°C"
+    }
+    if snap.cpu_watts > 0.0 {
+        detail = "${detail} · ${fmt_fixed_1(snap.cpu_watts)}W"
+    }
+    ("CPU", "${fmt_fixed_1(pct)}%", detail)
+}
+
+fn collapse_gpu_summary(snap: SystemTelemetry) -> (str, str, str) {
+    let pct = clamp_pct(snap.gpu_util_pct)
+    let detail = "Mem ${fmt_fixed_1(snap.gpu_mem_used_mb)} MB · Render ${fmt_fixed_1(snap.gpu_renderer_pct)}%"
+    if snap.gpu_temp_c > 0.0 {
+        detail = "${detail} · ${fmt_fixed_1(snap.gpu_temp_c)}°C"
+    }
+    ("GPU", "${fmt_fixed_1(pct)}%", detail)
+}
+
+fn collapse_net_summary(snap: SystemTelemetry, cfg: BloodStatsConfig) -> (str, str, str) {
+    let (raw_if, raw_ip, rx, tx) = select_net_interface(snap, cfg.net_interface)
+    let iface = if raw_if.is_empty() { "en0" } else { raw_if }
+    let ip = if raw_ip.is_empty() { "No IPv4" } else { raw_ip }
+    let ping_part = if snap.net_ping_ms >= 0.0 { " · ${fmt_fixed_1(snap.net_ping_ms)} ms" } else { "" }
+    ("Network", "↓${fmt_bytes_rate_short(rx)} ↑${fmt_bytes_rate_short(tx)}", "${iface} · ${ip}${ping_part}")
+}
+
+fn collapse_disk_summary(snap: SystemTelemetry) -> (str, str, str) {
+    match primary_volume(snap) {
+        .Some(v) => (
+            "Storage & Disk",
+            "${(clamp_pct(v.used_pct) + 0.5).to_i64()}% used",
+            "R ${fmt_bytes_rate(snap.disk_read_bps)} · W ${fmt_bytes_rate(snap.disk_write_bps)} · ${fmt_gb(v.free_gb)} free",
+        ),
+        .None => (
+            "Storage & Disk",
+            "R ${fmt_bytes_rate_short(snap.disk_read_bps)}",
+            "R ${fmt_bytes_rate(snap.disk_read_bps)} · W ${fmt_bytes_rate(snap.disk_write_bps)}",
+        ),
+    }
+}
+
+fn collapse_battery_summary(snap: SystemTelemetry) -> (str, str, str) {
+    if !snap.battery_present {
+        return ("Battery & Power", "AC Desktop", "Desktop Mac on AC power")
+    }
+    let st = if snap.battery_fully_charged {
+        "Full"
+    } else if snap.battery_charging {
+        "Charging"
+    } else if snap.battery_ac {
+        "AC Power"
+    } else {
+        "On Battery"
+    }
+    (
+        "Battery & Power",
+        "${snap.battery_pct}%",
+        "${st} · Health ${snap.battery_health_pct}% · ${fmt_fixed_1(snap.battery_watts)} W",
+    )
+}
+
+fn collapse_bt_summary(snap: SystemTelemetry) -> (str, str, str) {
+    if snap.bluetooth_devices.is_empty() {
+        return ("Bluetooth", "Idle", "No battery-reporting peripherals")
+    }
+    let min_pct: i64 = 100
+    for d in snap.bluetooth_devices {
+        let (_, low) = format_bt_battery(d)
+        if low < min_pct {
+            min_pct = low
+        }
+    }
+    let (first_bat, _) = format_bt_battery(snap.bluetooth_devices[0])
+    let extra = if snap.bluetooth_devices.len() > 1u64 {
+        " · +${snap.bluetooth_devices.len() - 1u64} more"
+    } else {
+        ""
+    }
+    (
+        "Bluetooth",
+        "${min_pct}% (${snap.bluetooth_devices.len()})",
+        "${snap.bluetooth_devices[0].name} (${first_bat})${extra}",
+    )
+}
+
+fn collapse_clock_summary(cfg: BloodStatsConfig) -> (str, str, str) {
+    let zones = if cfg.clock_zones.is_empty() { default_clock_zones() } else { cfg.clock_zones.clone() }
+    let parts: Vec<str> = []
+    for z in zones {
+        parts.push("${z.label} (${format_utc_offset(z.offset_min)})")
+    }
+    (
+        "World Clock",
+        "${zones[0].label} (${format_utc_offset(zones[0].offset_min)})",
+        join_csv(parts),
+    )
+}
+
+/// Return `(title, badge_value, detail_line)` for an enabled basic stat inside the vertical Full Collapse dropdown.
+pub fn collapse_hw_metric_summary(
+    mod_id: str,
+    snap: SystemTelemetry,
+    cfg: BloodStatsConfig
+) -> (str, str, str) {
+    match mod_id.trim().lower() {
+        "cpu" => collapse_cpu_summary(snap),
+        "gpu" => collapse_gpu_summary(snap),
+        "ram" => (
+            "Memory",
+            "${fmt_fixed_1(clamp_pct(snap.ram_used_pct))}%",
+            "${fmt_gb(snap.ram_used_gb)} / ${fmt_gb(snap.ram_total_gb)} · ${snap.ram_pressure} · Swap ${fmt_gb(snap.swap_used_gb)}",
+        ),
+        "net" => collapse_net_summary(snap, cfg),
+        "disk" => collapse_disk_summary(snap),
+        "battery" => collapse_battery_summary(snap),
+        "sensors" => {
+            let peak = max_temp_c(snap)
+            let badge = if peak > 0.0 { "${(peak + 0.5).to_i64()}°C" } else { snap.thermal_state.clone() }
+            (
+                "Sensors & Power",
+                badge,
+                "${snap.thermal_state} · Pkg ${fmt_fixed_1(snap.package_watts)} W · ${snap.sensors.len()} sensors · ${snap.fan_rpms.len()} fans",
+            )
+        }
+        "bluetooth" => collapse_bt_summary(snap),
+        "clock" => collapse_clock_summary(cfg),
+        _ => (mod_id.trim().upper(), "-", "Unknown hardware module"),
+    }
 }
 
 // MARK: - Combined Mode Unified Pill (Gap #1)
@@ -1225,6 +1406,16 @@ pub fn build_extension_slot(
 
 // MARK: - Dashboard Summary Formatters & Hardware Alerts
 
+fn overview_bar_mode(m: ModuleConfig) -> str {
+    if !m.enabled {
+        "off"
+    } else if !m.show_in_bar {
+        "dropdown"
+    } else {
+        m.widget_kind.clone()
+    }
+}
+
 /// Build summary table rows (`[Module, Bar, Summary]`) for all 9 hardware modules.
 pub fn format_overview_rows(
     snap: SystemTelemetry,
@@ -1263,15 +1454,15 @@ pub fn format_overview_rows(
     let m_clk = find_module_config(cfg, "clock")
 
     [
-        ["CPU", if m_cpu.enabled { m_cpu.widget_kind } else { "off" }, "${fmt_fixed_1(snap.cpu_total_pct)}% · Load ${fmt_fixed_1(snap.load_1)}"],
-        ["GPU", if m_gpu.enabled { m_gpu.widget_kind } else { "off" }, "${fmt_fixed_1(snap.gpu_util_pct)}% · ${fmt_fixed_1(snap.gpu_mem_used_mb)} MB"],
-        ["RAM", if m_ram.enabled { m_ram.widget_kind } else { "off" }, "${fmt_gb(snap.ram_used_gb)}/${fmt_gb(snap.ram_total_gb)} (${fmt_fixed_1(snap.ram_used_pct)}%)"],
-        ["Disk", if m_disk.enabled { m_disk.widget_kind } else { "off" }, "R ${fmt_bytes_rate(snap.disk_read_bps)} · W ${fmt_bytes_rate(snap.disk_write_bps)} · ${pvol}"],
-        ["Network", if m_net.enabled { m_net.widget_kind } else { "off" }, "↓ ${fmt_bytes_rate(sel_rx)} · ↑ ${fmt_bytes_rate(sel_tx)} (${sel_if})"],
-        ["Battery", if m_bat.enabled { m_bat.widget_kind } else { "off" }, bat],
-        ["Sensors", if m_sen.enabled { m_sen.widget_kind } else { "off" }, therm],
-        ["Bluetooth", if m_bt.enabled { m_bt.widget_kind } else { "off" }, bt],
-        ["Clock", if m_clk.enabled { m_clk.widget_kind } else { "off" }, clk],
+        ["CPU", overview_bar_mode(m_cpu), "${fmt_fixed_1(snap.cpu_total_pct)}% · Load ${fmt_fixed_1(snap.load_1)}"],
+        ["GPU", overview_bar_mode(m_gpu), "${fmt_fixed_1(snap.gpu_util_pct)}% · ${fmt_fixed_1(snap.gpu_mem_used_mb)} MB"],
+        ["RAM", overview_bar_mode(m_ram), "${fmt_gb(snap.ram_used_gb)}/${fmt_gb(snap.ram_total_gb)} (${fmt_fixed_1(snap.ram_used_pct)}%)"],
+        ["Disk", overview_bar_mode(m_disk), "R ${fmt_bytes_rate(snap.disk_read_bps)} · W ${fmt_bytes_rate(snap.disk_write_bps)} · ${pvol}"],
+        ["Network", overview_bar_mode(m_net), "↓ ${fmt_bytes_rate(sel_rx)} · ↑ ${fmt_bytes_rate(sel_tx)} (${sel_if})"],
+        ["Battery", overview_bar_mode(m_bat), bat],
+        ["Sensors", overview_bar_mode(m_sen), therm],
+        ["Bluetooth", overview_bar_mode(m_bt), bt],
+        ["Clock", overview_bar_mode(m_clk), clk],
     ]
 }
 
