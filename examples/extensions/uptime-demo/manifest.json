@@ -1,0 +1,47 @@
+{
+  "api_version": "bloodstats.extension.v1",
+  "id": "uptime-demo",
+  "name": "Uptime & Load Demo",
+  "version": "0.1.0",
+  "author": "BloodStats",
+  "description": "Zero-dependency macOS uptime, load average, and CPU core count starter extension",
+  "enabled": true,
+  "poll_interval_s": 10,
+  "command": "./poll.sh",
+  "args": [],
+  "action_command": "./poll.sh",
+  "action_args": [],
+  "popover_width": 400,
+  "popover_height": 420,
+  "widget_defaults": {
+    "kind": "dual_label",
+    "symbol": "clock.arrow.circlepath",
+    "allow_style_override": true
+  },
+  "config_schema": [
+    {
+      "key": "widget_style",
+      "label": "Menu Bar Widget",
+      "field_type": "select",
+      "default_value": "dual_label",
+      "options": ["dual_label", "dot", "symbol"],
+      "description": "How Uptime & Load appears in the top-right menu bar"
+    },
+    {
+      "key": "warn_load",
+      "label": "Load Warning Threshold",
+      "field_type": "number",
+      "default_value": "4.0",
+      "options": [],
+      "description": "Color turns amber when 1-minute load average exceeds this value"
+    },
+    {
+      "key": "show_users",
+      "label": "Show Logged-In Users",
+      "field_type": "bool",
+      "default_value": "true",
+      "options": [],
+      "description": "Include active user count in the summary card"
+    }
+  ]
+}

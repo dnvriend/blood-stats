@@ -1,0 +1,788 @@
+namespace blood_stats_core
+
+// Open `bloodstats.extension.v1` Extension Engine + Built-in Flagship `plasma` Extension.
+// Strictly `caps: []` — zero I/O, zero `unsafe`.
+
+/// Schema for a single user-configurable setting declared in an extension's `manifest.json`.
+/// BloodStats auto-renders every field in its Settings UI (`bool`, `text`, `number`, `select`).
+@derive(std.Json, Eq)
+pub struct ExtConfigField {
+    pub key: str = ""
+    pub label: str = ""
+    pub field_type: str = "text"
+    pub default_value: str = ""
+    pub options: Vec<str> = []
+    pub description: str = ""
+}
+
+/// Default menu-bar widget hint declared in `manifest.json`.
+@derive(std.Json, Eq)
+pub struct ExtWidgetDefaults {
+    pub kind: str = "symbol"
+    pub symbol: str = "puzzlepiece.extension.fill"
+    pub allow_style_override: bool = true
+}
+
+/// Extension descriptor loaded from `~/.config/blood-stats/extensions/*.json` or `<dir>/manifest.json`.
+@derive(std.Json, Eq)
+pub struct ExtManifest {
+    pub api_version: str = "bloodstats.extension.v1"
+    pub id: str = ""
+    pub name: str = ""
+    pub version: str = "0.1.0"
+    pub author: str = ""
+    pub description: str = ""
+    pub enabled: bool = true
+    pub poll_interval_s: i64 = 30
+    pub command: str = ""
+    pub args: Vec<str> = []
+    pub action_command: str = ""
+    pub action_args: Vec<str> = []
+    pub popover_width: i64 = 440
+    pub popover_height: i64 = 560
+    pub widget_defaults: ExtWidgetDefaults = ExtWidgetDefaults {}
+    pub config_schema: Vec<ExtConfigField> = []
+    pub builtin: bool = false
+}
+
+/// Colored slice for `pie` / `donut` menu-bar icons.
+@derive(std.Json, Eq)
+pub struct ExtPieSlice {
+    pub label: str = ""
+    pub value: f64 = 0.0
+    pub color: str = ""
+}
+
+/// Menu-bar widget payload returned by an extension poll.
+@derive(std.Json, Eq)
+pub struct ExtWidgetSpec {
+    pub kind: str = ""
+    pub symbol: str = ""
+    pub title: str = ""
+    pub tooltip: str = ""
+    pub top_text: str = ""
+    pub bottom_text: str = ""
+    pub color: str = ""
+    pub color2: str = ""
+    pub values: Vec<f64> = []
+    pub pie_slices: Vec<ExtPieSlice> = []
+}
+
+/// Informational card rendered inside an extension or module popover.
+@derive(std.Json, Eq)
+pub struct ExtCardSpec {
+    pub title: str = ""
+    pub body: str = ""
+}
+
+/// Linear or radial gauge rendered inside a popover (`value` in `0..100`).
+@derive(std.Json, Eq)
+pub struct ExtGaugeSpec {
+    pub label: str = ""
+    pub value: i64 = 0
+    pub text: str = ""
+}
+
+/// Native Swift Charts specification rendered inside a popover.
+@derive(std.Json, Eq)
+pub struct ExtChartSpec {
+    pub title: str = ""
+    pub style: str = "line"
+    pub points: Vec<Vec<str>> = []
+}
+
+/// Data table rendered inside a popover.
+@derive(std.Json, Eq)
+pub struct ExtTableSpec {
+    pub title: str = ""
+    pub columns: Vec<str> = []
+    pub rows: Vec<Vec<str>> = []
+}
+
+/// Clickable button rendered inside a popover footer.
+@derive(std.Json, Eq)
+pub struct ExtActionSpec {
+    pub id: str = ""
+    pub label: str = ""
+    pub destructive: bool = false
+    pub open_app: str = ""
+    pub open_url: str = ""
+}
+
+/// Declarative popover UI rendered by BloodStats for both hardware modules and extensions.
+@derive(std.Json, Eq)
+pub struct ExtGuiSpec {
+    pub title: str = ""
+    pub badge: str = ""
+    pub badge_color: str = ""
+    pub cards: Vec<ExtCardSpec> = []
+    pub gauges: Vec<ExtGaugeSpec> = []
+    pub chart: ExtChartSpec = ExtChartSpec {}
+    pub table: ExtTableSpec = ExtTableSpec {}
+    pub log_text: str = ""
+    pub actions: Vec<ExtActionSpec> = []
+}
+
+/// Native macOS alert/notification emitted by an extension or hardware threshold monitor.
+@derive(std.Json, Eq)
+pub struct ExtAlertItem {
+    pub priority: i64 = 2
+    pub fingerprint: str = ""
+    pub title: str = ""
+    pub subtitle: str = ""
+    pub body: str = ""
+    pub sound: str = "Sosumi"
+    pub popup: bool = false
+}
+
+/// Complete stdout JSON contract emitted by any `bloodstats.extension.v1` poll command.
+@derive(std.Json, Eq)
+pub struct ExtPollOutput {
+    pub api_version: str = "bloodstats.extension.v1"
+    pub ok: bool = false
+    pub error: str = ""
+    pub widget: ExtWidgetSpec = ExtWidgetSpec {}
+    pub gui: ExtGuiSpec = ExtGuiSpec {}
+    pub alerts: Vec<ExtAlertItem> = []
+}
+
+/// Key-value configuration pair stored per extension in `<id>.config.json`.
+@derive(std.Json, Eq)
+pub struct ExtConfigEntry {
+    pub key: str = ""
+    pub value: str = ""
+}
+
+/// Runtime tracking record maintained by the BloodStats host for each discovered extension.
+@derive(Eq)
+pub struct ExtRuntimeState {
+    pub manifest: ExtManifest = ExtManifest {}
+    pub manifest_path: str = ""
+    pub enabled: bool = true
+    pub config: Vec<ExtConfigEntry> = []
+    pub last_poll_s: i64 = 0
+    pub poll_count: u64 = 0u64
+    pub last_output: ExtPollOutput = ExtPollOutput {}
+    pub last_error: str = ""
+}
+
+// MARK: - Manifest, Poll Output & Config Parsers
+
+/// Parse and validate a `bloodstats.extension.v1` manifest JSON string.
+pub fn parse_ext_manifest(raw: str) -> Option<ExtManifest> {
+    let body = extract_json_object(raw)
+    if body.is_empty() {
+        return .None
+    }
+    let m = try {
+        std.json.decode<ExtManifest>(body)?
+    } catch {
+        std.json.Bad { .. } => return .None,
+    }
+    let ver = m.api_version.trim()
+    if !ver.is_empty() && ver != EXTENSION_API_VERSION {
+        return .None
+    }
+    m.api_version = EXTENSION_API_VERSION
+    m.id = m.id.trim().clone()
+    m.name = m.name.trim().clone()
+    if m.id.is_empty() || m.name.is_empty() {
+        return .None
+    }
+    if !m.builtin && m.command.trim().is_empty() {
+        return .None
+    }
+    if m.poll_interval_s < 5 {
+        m.poll_interval_s = 5
+    }
+    if m.popover_width < 260 {
+        m.popover_width = 260
+    }
+    if m.popover_height < 200 {
+        m.popover_height = 200
+    }
+    m.widget_defaults.kind = normalize_widget_kind(m.widget_defaults.kind, "symbol")
+    .Some(m)
+}
+
+/// Parse stdout from a `bloodstats.extension.v1` poll subprocess.
+pub fn parse_ext_poll_output(raw: str) -> ExtPollOutput {
+    let body = extract_json_object(raw)
+    if body.is_empty() {
+        return ExtPollOutput { ok: false, error: "Empty output from extension poll command" }
+    }
+    let out = try {
+        std.json.decode<ExtPollOutput>(body)?
+    } catch {
+        std.json.Bad { .. } => return ExtPollOutput { ok: false, error: "Invalid JSON output from extension" },
+    }
+    let ver = out.api_version.trim()
+    if !ver.is_empty() && ver != EXTENSION_API_VERSION {
+        return ExtPollOutput {
+            ok: false,
+            error: "Unsupported extension api_version: ${ver}",
+        }
+    }
+    out.api_version = EXTENSION_API_VERSION
+    out
+}
+
+fn json_value_to_config_str(v: std.json.Value) -> Option<str> {
+    match v {
+        .Str { value } => .Some(value.clone()),
+        .Bool { value } => .Some(if value { "true" } else { "false" }),
+        .Number { value } => .Some(value.text.clone()),
+        _ => .None,
+    }
+}
+
+fn parse_saved_kv_pairs(saved_json: str) -> Vec<ExtConfigEntry> {
+    let entries: Vec<ExtConfigEntry> = []
+    let body = extract_json_object(saved_json)
+    if body.is_empty() {
+        return entries
+    }
+    let doc = try {
+        std.json.Doc.parse(body)?
+    } catch {
+        std.json.Bad { .. } => return entries,
+    }
+    let root = doc.to_value()
+    match root {
+        .Object { keys, values } => {
+            let n = keys.len()
+            let i: u64 = 0u64
+            while i < n && i < values.len() {
+                match json_value_to_config_str(values[i]) {
+                    .Some(s) => entries.push(ExtConfigEntry { key: keys[i].clone(), value: s }),
+                    .None => {},
+                }
+                i = i + 1u64
+            }
+        }
+        _ => {}
+    }
+    entries
+}
+
+fn find_saved_value(saved: Vec<ExtConfigEntry>, key: str) -> Option<str> {
+    for s in saved {
+        if s.key == key {
+            return .Some(s.value.clone())
+        }
+    }
+    .None
+}
+
+fn validate_select_value(val: str, options: Vec<str>, fallback: str) -> str {
+    if options.is_empty() {
+        return val.clone()
+    }
+    for opt in options {
+        if opt == val {
+            return val.clone()
+        }
+    }
+    fallback.clone()
+}
+
+/// Merge a manifest's `config_schema` defaults with persisted `<id>.config.json` overrides.
+pub fn merge_ext_config(schema: Vec<ExtConfigField>, saved_json: str) -> Vec<ExtConfigEntry> {
+    let saved = parse_saved_kv_pairs(saved_json)
+    let merged: Vec<ExtConfigEntry> = []
+    for field in schema {
+        let val = match find_saved_value(saved, field.key) {
+            .Some(v) => {
+                if field.field_type == "select" {
+                    validate_select_value(v, field.options, field.default_value)
+                } else {
+                    v
+                }
+            }
+            .None => field.default_value.clone(),
+        }
+        merged.push(ExtConfigEntry { key: field.key.clone(), value: val })
+    }
+    // Preserve extra saved keys outside schema so custom user keys are never silently dropped
+    for s in saved {
+        let seen = false
+        for m in merged {
+            if m.key == s.key {
+                seen = true
+            }
+        }
+        if !seen {
+            merged.push(s.clone())
+        }
+    }
+    merged
+}
+
+/// Encode extension configuration entries into a flat RFC 8259 JSON object (`BLOODSTATS_CONFIG_JSON`).
+pub fn encode_ext_config_json(entries: Vec<ExtConfigEntry>) -> str {
+    let obj = std.json.object()
+    for e in entries {
+        obj.push(e.key, std.json.Value.Str { value: e.value.clone() })
+    }
+    let val = obj.finish()
+    "${val}"
+}
+
+/// Read an extension setting by key, returning `fallback` if missing.
+pub fn ext_config_get(entries: Vec<ExtConfigEntry>, key: str, fallback: str) -> str {
+    for e in entries {
+        if e.key == key {
+            return e.value.clone()
+        }
+    }
+    fallback.clone()
+}
+
+/// Update (or insert) an extension setting key/value pair in-place.
+pub fn ext_config_set(mut entries: Vec<ExtConfigEntry>, key: str, val: str) {
+    let i: u64 = 0u64
+    while i < entries.len() {
+        if entries[i].key == key {
+            entries[i] = ExtConfigEntry { key: key.clone(), value: val.clone() }
+            return
+        }
+        i = i + 1u64
+    }
+    entries.push(ExtConfigEntry { key: key.clone(), value: val.clone() })
+}
+
+/// Construct an initial `ExtRuntimeState` from a parsed manifest and persisted config JSON.
+pub fn make_ext_runtime_state(
+    manifest: ExtManifest,
+    manifest_path: str,
+    saved_cfg_json: str,
+    disabled: bool
+) -> ExtRuntimeState {
+    let cfg = merge_ext_config(manifest.config_schema, saved_cfg_json)
+    ExtRuntimeState {
+        manifest: manifest.clone(),
+        manifest_path: manifest_path.clone(),
+        enabled: manifest.enabled && !disabled,
+        config: cfg,
+    }
+}
+
+// MARK: - Built-in Flagship Extension: `plasma` (Colab GPU Runtime & Job Queue)
+
+@derive(std.Json, Copy)
+struct PlasmaQueueCountsDto {
+    queued: u64 = 0u64
+    running: u64 = 0u64
+    succeeded: u64 = 0u64
+    failed: u64 = 0u64
+    cancelled: u64 = 0u64
+}
+
+@derive(std.Json)
+struct PlasmaDaemonDto {
+    alive: bool = false
+    pid: i64 = 0
+    phase: str = "OFFLINE"
+    status_msg: str = ""
+    profile: str = ""
+}
+
+@derive(std.Json)
+struct PlasmaRuntimeDto {
+    active: bool = false
+    tier: str = ""
+    accelerator: str = ""
+    shape: str = ""
+    has_optix: bool = false
+    gpu_name: str = ""
+    vram_total_mib: i64 = 0
+    vram_used_mib: i64 = 0
+    gpu_util_pct: i64 = 0
+    gpu_temp_c: i64 = 0
+    cpu_count: i64 = 0
+    ram_gib: f64 = 0.0
+    cu_balance: f64 = 0.0
+    burn_rate_hr: f64 = 0.0
+    active_job_key: str = ""
+}
+
+@derive(std.Json, Copy)
+struct PlasmaQuotaDto {
+    used_1m: i64 = 0
+    limit_1m: i64 = 2
+    used_4h: i64 = 0
+    limit_4h: i64 = 8
+    remaining_4h: i64 = 8
+    used_24h: i64 = 0
+    limit_24h: i64 = 20
+    remaining_24h: i64 = 20
+}
+
+@derive(std.Json)
+struct PlasmaStatusDto {
+    ok: bool = false
+    daemon: PlasmaDaemonDto = PlasmaDaemonDto {}
+    runtime: PlasmaRuntimeDto = PlasmaRuntimeDto {}
+    queue: PlasmaQueueCountsDto = PlasmaQueueCountsDto {}
+    quota: PlasmaQuotaDto = PlasmaQuotaDto {}
+}
+
+@derive(std.Json)
+struct PlasmaJobItemDto {
+    id: i64 = 0
+    ticket_key: str = ""
+    title: str = ""
+    status: str = ""
+    min_tier: str = ""
+}
+
+@derive(std.Json)
+struct PlasmaJobsDto {
+    ok: bool = false
+    counts: PlasmaQueueCountsDto = PlasmaQueueCountsDto {}
+    jobs: Vec<PlasmaJobItemDto> = []
+}
+
+/// Built-in manifest for the flagship `plasma` GPU monitor extension.
+pub fn plasma_builtin_manifest() -> ExtManifest {
+    ExtManifest {
+        api_version: EXTENSION_API_VERSION,
+        id: "plasma",
+        name: "Plasma GPU",
+        version: "0.1.0",
+        author: "BloodStats",
+        description: "Colab GPU runtime, VRAM, quota, and scheduled job queue telemetry via plasma CLI",
+        enabled: true,
+        poll_interval_s: 15,
+        command: "plasma",
+        args: ["status", "--json"],
+        action_command: "plasma",
+        action_args: [],
+        popover_width: 460,
+        popover_height: 620,
+        widget_defaults: ExtWidgetDefaults {
+            kind: "pie",
+            symbol: "cpu.fill",
+            allow_style_override: true,
+        },
+        config_schema: [
+            ExtConfigField {
+                key: "widget_style",
+                label: "Menu Bar Widget",
+                field_type: "select",
+                default_value: "pie",
+                options: ["pie", "donut", "dot", "dual_label"],
+                description: "How Plasma GPU status appears in the menu bar",
+            },
+            ExtConfigField {
+                key: "menubar_stat",
+                label: "Menu Bar Stat",
+                field_type: "select",
+                default_value: "queued",
+                options: ["queued", "running", "active", "failed", "vram", "gpu", "none"],
+                description: "Primary counter displayed beside the Plasma icon",
+            },
+            ExtConfigField {
+                key: "show_instance",
+                label: "Show GPU Instance",
+                field_type: "bool",
+                default_value: "true",
+                options: [],
+                description: "Show acquired GPU tier (e.g. L4, A100-HM, G4) in the menu bar",
+            },
+            ExtConfigField {
+                key: "pie_include_queued",
+                label: "Include Queued in Pie",
+                field_type: "bool",
+                default_value: "true",
+                options: [],
+                description: "Include queued jobs slice in the Retina pie/donut chart",
+            },
+        ],
+        builtin: true,
+    }
+}
+
+fn plasma_instance_short(rt: PlasmaRuntimeDto) -> str {
+    if !rt.active {
+        return "No GPU"
+    }
+    let raw_tier = if !rt.tier.trim().is_empty() {
+        rt.tier.trim().upper()
+    } else if !rt.accelerator.trim().is_empty() {
+        rt.accelerator.trim().upper()
+    } else if !rt.gpu_name.trim().is_empty() {
+        rt.gpu_name.trim().clone()
+    } else {
+        "GPU"
+    }
+    let is_hm = rt.shape.upper().contains("HIGHMEM")
+    if is_hm && !raw_tier.contains("HM") && !raw_tier.contains("HIGHMEM") {
+        return "${raw_tier}-HM"
+    }
+    raw_tier
+}
+
+fn plasma_primary_stat(stat: str, q: PlasmaQueueCountsDto, rt: PlasmaRuntimeDto, vram_pct: i64) -> str {
+    match stat.trim().lower() {
+        "running" => "${q.running}",
+        "active" => "${q.running + q.queued}",
+        "failed" => "${q.failed}",
+        "vram" => if rt.active { "${vram_pct}%" } else { "-" },
+        "gpu" => if rt.active { "${rt.gpu_util_pct}%" } else { "-" },
+        "none" => "",
+        _ => "${q.queued}",
+    }
+}
+
+fn plasma_offline_output(reason: str) -> ExtPollOutput {
+    ExtPollOutput {
+        api_version: EXTENSION_API_VERSION,
+        ok: false,
+        error: reason.clone(),
+        widget: ExtWidgetSpec {
+            kind: "dot",
+            symbol: "cpu.fill",
+            title: "Offline",
+            tooltip: "Plasma GPU — ${reason}",
+            top_text: "GPU",
+            bottom_text: "OFF",
+            color: COLOR_SLATE,
+        },
+        gui: ExtGuiSpec {
+            title: "Plasma GPU",
+            badge: "OFFLINE",
+            badge_color: COLOR_SLATE,
+            cards: [
+                ExtCardSpec {
+                    title: "Disconnected",
+                    body: "Could not read live plasma telemetry.\n${reason}",
+                },
+            ],
+            actions: [
+                ExtActionSpec {
+                    id: "open_plasma_ui",
+                    label: "Open PlasmaUI",
+                    open_app: "PlasmaUI",
+                },
+            ],
+        },
+    }
+}
+
+fn build_plasma_slices(q: PlasmaQueueCountsDto, include_queued: bool) -> Vec<ExtPieSlice> {
+    let slices: Vec<ExtPieSlice> = [
+        ExtPieSlice { label: "Running", value: q.running.to_f64(), color: COLOR_CYAN },
+        ExtPieSlice { label: "Succeeded", value: q.succeeded.to_f64(), color: COLOR_GREEN },
+        ExtPieSlice { label: "Failed", value: q.failed.to_f64(), color: COLOR_RED },
+        ExtPieSlice { label: "Cancelled", value: q.cancelled.to_f64(), color: COLOR_AMBER },
+    ]
+    if include_queued {
+        slices.push(ExtPieSlice { label: "Queued", value: q.queued.to_f64(), color: COLOR_SLATE })
+    }
+    slices
+}
+
+fn build_plasma_job_rows(jobs: Vec<PlasmaJobItemDto>) -> Vec<Vec<str>> {
+    let rows: Vec<Vec<str>> = []
+    let i: u64 = 0u64
+    while i < jobs.len() && i < 16u64 {
+        let j = jobs[i]
+        let key = if j.ticket_key.is_empty() { "JOB-${j.id}" } else { j.ticket_key.clone() }
+        let tier = if j.min_tier.is_empty() { "-" } else { j.min_tier.clone() }
+        rows.push([key, j.status.clone(), tier, truncate_utf8(j.title, 34u64)])
+        i = i + 1u64
+    }
+    rows
+}
+
+fn build_plasma_cards(dto: PlasmaStatusDto, inst: str, vram_pct: i64) -> Vec<ExtCardSpec> {
+    let rt = dto.runtime
+    let dm = dto.daemon
+    let inst_body = if rt.active {
+        let optix = if rt.has_optix { "OptiX" } else { "CUDA" }
+        let shape = if rt.shape.is_empty() { "STANDARD" } else { rt.shape.replace("SHAPE_", "") }
+        let job_line = if !rt.active_job_key.is_empty() {
+            let msg = if dm.status_msg.is_empty() { rt.active_job_key.clone() } else { truncate_utf8(dm.status_msg, 56u64) }
+            "Active: ${msg}"
+        } else {
+            "Idle — hot & ready for queued jobs"
+        }
+        let vram_line = "VRAM: ${rt.vram_used_mib} / ${rt.vram_total_mib} MiB (${vram_pct}%) · Util: ${rt.gpu_util_pct}% · Temp: ${rt.gpu_temp_c}°C"
+        let cu_line = "Credits: ${fmt_fixed_1(rt.cu_balance)} CU (${fmt_fixed_1(rt.burn_rate_hr)}/hr) · ${rt.cpu_count} vCPU · ${fmt_fixed_1(rt.ram_gib)} GB RAM"
+        "Tier: ${inst} · Shape: ${shape} · ${optix}\n${job_line}\n${vram_line}\n${cu_line}"
+    } else if dm.alive {
+        "No active GPU runtime acquired.\nDaemon PID ${dm.pid} (${dm.phase})"
+    } else {
+        "No active GPU runtime acquired.\nDaemon stopped (run: plasma daemon start)"
+    }
+    let inst_title = if rt.active {
+        let gn = if rt.gpu_name.is_empty() { inst.clone() } else { rt.gpu_name.clone() }
+        "Instance · ${inst} (${gn})"
+    } else {
+        "Instance · None"
+    }
+    let qt = dto.quota
+    let dm_txt = if dm.alive { "Daemon PID ${dm.pid} · Profile: ${dm.profile} · Phase: ${dm.phase}" } else { "Daemon stopped" }
+    let q_body = "Create Quota — 1m: ${qt.used_1m}/${qt.limit_1m} · 4h: ${qt.used_4h}/${qt.limit_4h} (${qt.remaining_4h} left) · 24h: ${qt.used_24h}/${qt.limit_24h} (${qt.remaining_24h} left)\n${dm_txt}"
+    [
+        ExtCardSpec { title: inst_title, body: inst_body },
+        ExtCardSpec { title: "Quota & Daemon", body: q_body },
+    ]
+}
+
+fn merge_plasma_jobs(base_q: PlasmaQueueCountsDto, jobs_json: str) -> (PlasmaQueueCountsDto, Vec<PlasmaJobItemDto>) {
+    let j_body = extract_json_object(jobs_json)
+    if j_body.is_empty() {
+        return (base_q, [])
+    }
+    let parsed_jobs = try {
+        std.json.decode<PlasmaJobsDto>(j_body)?
+    } catch {
+        std.json.Bad { .. } => return (base_q, []),
+    }
+    if !parsed_jobs.ok {
+        return (base_q, [])
+    }
+    let ctot = parsed_jobs.counts.queued + parsed_jobs.counts.running + parsed_jobs.counts.succeeded + parsed_jobs.counts.failed + parsed_jobs.counts.cancelled
+    let qtot = base_q.queued + base_q.running + base_q.succeeded + base_q.failed + base_q.cancelled
+    let final_q = if ctot > 0u64 || qtot == 0u64 { parsed_jobs.counts } else { base_q }
+    (final_q, parsed_jobs.jobs)
+}
+
+fn plasma_vram_pct(rt: PlasmaRuntimeDto) -> i64 {
+    if rt.vram_total_mib <= 0 {
+        return 0
+    }
+    let p = (rt.vram_used_mib * 100) / rt.vram_total_mib
+    if p < 0 { 0 } else if p > 100 { 100 } else { p }
+}
+
+fn join_plasma_title(primary: str, inst_part: str) -> str {
+    if !primary.is_empty() && !inst_part.is_empty() {
+        "${primary} · ${inst_part}"
+    } else if !primary.is_empty() {
+        primary.clone()
+    } else {
+        inst_part.clone()
+    }
+}
+
+fn plasma_alerts(rt: PlasmaRuntimeDto, inst: str) -> Vec<ExtAlertItem> {
+    if !rt.active || rt.gpu_temp_c < 90 {
+        return []
+    }
+    [
+        ExtAlertItem {
+            priority: 1,
+            fingerprint: "plasma|gpu_temp|${inst}",
+            title: "Plasma GPU High Temp (${inst})",
+            subtitle: "${rt.gpu_temp_c}°C",
+            body: "${rt.gpu_name} reached ${rt.gpu_temp_c}°C on active job ${rt.active_job_key}.",
+            sound: "Sosumi",
+            popup: true,
+        },
+    ]
+}
+
+/// Transform `plasma status --json` and `plasma jobs --json` into a full `bloodstats.extension.v1` output.
+pub fn build_plasma_extension_output(
+    status_json: str,
+    jobs_json: str,
+    cfg_entries: Vec<ExtConfigEntry>
+) -> ExtPollOutput {
+    let s_body = extract_json_object(status_json)
+    if s_body.is_empty() {
+        return plasma_offline_output("Empty output from plasma status")
+    }
+    let dto = try {
+        std.json.decode<PlasmaStatusDto>(s_body)?
+    } catch {
+        std.json.Bad { .. } => return plasma_offline_output("Could not parse plasma status JSON"),
+    }
+    if !dto.ok {
+        return plasma_offline_output("plasma status returned ok=false")
+    }
+
+    let (q, jobs) = merge_plasma_jobs(dto.queue, jobs_json)
+    let inst = plasma_instance_short(dto.runtime)
+    let vram_pct = plasma_vram_pct(dto.runtime)
+
+    let style = normalize_widget_kind(ext_config_get(cfg_entries, "widget_style", "pie"), "pie")
+    let stat_key = ext_config_get(cfg_entries, "menubar_stat", "queued")
+    let show_inst = ext_config_get(cfg_entries, "show_instance", "true").lower() != "false"
+    let inc_queued = ext_config_get(cfg_entries, "pie_include_queued", "true").lower() != "false"
+
+    let primary = plasma_primary_stat(stat_key, q, dto.runtime, vram_pct)
+    let inst_part = if !show_inst {
+        ""
+    } else if dto.runtime.active {
+        inst.clone()
+    } else if !dto.daemon.alive {
+        "Stopped"
+    } else {
+        "No GPU"
+    }
+    let title = join_plasma_title(primary, inst_part)
+    let phase = if dto.daemon.phase.is_empty() { "IDLE" } else { dto.daemon.phase.clone() }
+    let badge = if dto.runtime.active { "${phase} · ${inst}" } else if !dto.daemon.alive { "DAEMON STOPPED" } else { "${phase} · NO GPU" }
+    let badge_col = if q.failed > 0u64 { COLOR_RED } else if dto.runtime.active { COLOR_GREEN } else { COLOR_AMBER }
+    let slices = build_plasma_slices(q, inc_queued)
+
+    let chart_pts: Vec<Vec<str>> = []
+    for sl in slices {
+        chart_pts.push([sl.label.clone(), "${sl.value.to_i64()}", sl.color.clone()])
+    }
+    let alerts = plasma_alerts(dto.runtime, inst)
+    let rt_util = dto.runtime.gpu_util_pct
+    let rt_temp = dto.runtime.gpu_temp_c
+    let rt_vram_used = dto.runtime.vram_used_mib
+    let rt_vram_tot = dto.runtime.vram_total_mib
+    let temp_gauge = if rt_temp > 100 { 100 } else { rt_temp }
+
+    ExtPollOutput {
+        api_version: EXTENSION_API_VERSION,
+        ok: true,
+        error: "",
+        widget: ExtWidgetSpec {
+            kind: style,
+            symbol: "cpu.fill",
+            title: title,
+            tooltip: "Plasma GPU: ${inst} (${phase}) — ${q.queued} queued, ${q.running} running, ${q.succeeded} ok, ${q.failed} failed",
+            top_text: inst_part,
+            bottom_text: if primary.is_empty() { "${q.queued}q" } else { primary },
+            color: badge_col.clone(),
+            color2: COLOR_CYAN,
+            pie_slices: slices,
+        },
+        gui: ExtGuiSpec {
+            title: "Plasma GPU",
+            badge: badge,
+            badge_color: badge_col,
+            cards: build_plasma_cards(dto, inst, vram_pct),
+            gauges: [
+                ExtGaugeSpec { label: "GPU Util", value: rt_util, text: "${rt_util}%" },
+                ExtGaugeSpec { label: "VRAM", value: vram_pct, text: "${rt_vram_used}/${rt_vram_tot} MiB (${vram_pct}%)" },
+                ExtGaugeSpec { label: "GPU Temp", value: temp_gauge, text: "${rt_temp}°C" },
+            ],
+            chart: ExtChartSpec {
+                title: "Job Queue Breakdown",
+                style: "donut",
+                points: chart_pts,
+            },
+            table: ExtTableSpec {
+                title: "Scheduled Jobs",
+                columns: ["Job", "Status", "Tier", "Title"],
+                rows: build_plasma_job_rows(jobs),
+            },
+            actions: [
+                ExtActionSpec {
+                    id: "open_plasma_ui",
+                    label: "Open PlasmaUI",
+                    open_app: "PlasmaUI",
+                },
+            ],
+        },
+        alerts: alerts,
+    }
+}

@@ -1,0 +1,4 @@
+title = "BloodStats gitleaks config"
+
+[extend]
+useDefault = true

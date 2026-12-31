@@ -1,0 +1,890 @@
+namespace blood_stats_core
+
+// Unified menu-bar `BarSlotSpec` builders for all 9 built-in hardware modules and
+// `bloodstats.extension.v1` extensions, plus dashboard overview tables and hardware alerts (`caps: []`).
+
+/// Pure menu-bar slot + popover descriptor consumed directly by the BloodStats GUI layer
+/// to build `blood_swift_kit.status_item_widget(...)` and native SwiftUI popover nodes.
+@derive(Eq)
+pub struct BarSlotSpec {
+    pub id: str = ""
+    pub visible: bool = true
+    pub widget_kind: str = "symbol"
+    pub symbol: str = ""
+    pub title: str = ""
+    pub tooltip: str = ""
+    pub widget_values: Vec<f64> = []
+    pub widget_color: str = ""
+    pub widget_color2: str = ""
+    pub widget_top_text: str = ""
+    pub widget_bottom_text: str = ""
+    pub pie_slices: Vec<ExtPieSlice> = []
+    pub popover_width: f64 = 420.0
+    pub popover_height: f64 = 540.0
+    pub gui: ExtGuiSpec = ExtGuiSpec {}
+}
+
+fn proc_rows_cpu(procs: Vec<TopProcess>) -> Vec<Vec<str>> {
+    let rows: Vec<Vec<str>> = []
+    for p in procs {
+        rows.push(["${p.pid}", truncate_utf8(p.name, 24u64), "${fmt_fixed_1(p.cpu_pct)}%", "${fmt_fixed_1(p.mem_mb)} MB"])
+    }
+    rows
+}
+
+fn proc_rows_mem(procs: Vec<TopProcess>) -> Vec<Vec<str>> {
+    let rows: Vec<Vec<str>> = []
+    for p in procs {
+        rows.push(["${p.pid}", truncate_utf8(p.name, 24u64), "${fmt_fixed_1(p.mem_mb)} MB", "${fmt_fixed_1(p.cpu_pct)}%"])
+    }
+    rows
+}
+
+// MARK: - 1. CPU Slot
+
+pub fn build_cpu_slot(
+    snap: SystemTelemetry,
+    hist: TelemetryHistory,
+    mod_cfg: ModuleConfig,
+    cfg: BloodStatsConfig
+) -> BarSlotSpec {
+    let kind = normalize_widget_kind(mod_cfg.widget_kind, "sparkline")
+    let pct = clamp_pct(snap.cpu_total_pct)
+    let pct_i = (pct + 0.5).to_i64()
+    let col = pct_color(pct, cfg.cpu_warn_pct.to_f64(), 95.0)
+    let chart_col = if col == COLOR_GREEN { COLOR_CYAN } else { col.clone() }
+    let vals: Vec<f64> = if kind == "bars" {
+        if snap.cpu_per_core_pct.is_empty() { [pct] } else { snap.cpu_per_core_pct.clone() }
+    } else if hist.cpu.is_empty() {
+        [pct, pct]
+    } else {
+        hist.cpu.clone()
+    }
+    let slices: Vec<ExtPieSlice> = [
+        ExtPieSlice { label: "User", value: snap.cpu_user_pct, color: COLOR_CYAN },
+        ExtPieSlice { label: "System", value: snap.cpu_system_pct, color: COLOR_RED },
+        ExtPieSlice { label: "Idle", value: snap.cpu_idle_pct, color: COLOR_SLATE },
+    ]
+    let model = if snap.cpu_model.is_empty() { "Apple Silicon / CPU" } else { snap.cpu_model.clone() }
+    let card_body = "${model}\nCores: ${snap.cpu_logical_cores} (${snap.cpu_p_cores}P + ${snap.cpu_e_cores}E) · Load: ${fmt_fixed_1(snap.load_1)} / ${fmt_fixed_1(snap.load_5)} / ${fmt_fixed_1(snap.load_15)}\nHost: ${snap.host_name} · ${snap.os_version} (${snap.arch}) · Up ${fmt_uptime(snap.uptime_s)}"
+
+    BarSlotSpec {
+        id: "cpu",
+        visible: mod_cfg.enabled && mod_cfg.show_in_bar,
+        widget_kind: kind,
+        symbol: "cpu",
+        title: if mod_cfg.show_title { "${pct_i}%" } else { "" },
+        tooltip: "CPU ${fmt_fixed_1(pct)}% (User ${fmt_fixed_1(snap.cpu_user_pct)}%, Sys ${fmt_fixed_1(snap.cpu_system_pct)}%) · Load ${fmt_fixed_1(snap.load_1)}",
+        widget_values: vals,
+        widget_color: chart_col,
+        widget_color2: COLOR_RED,
+        widget_top_text: "CPU",
+        widget_bottom_text: "${pct_i}%",
+        pie_slices: slices,
+        popover_width: 440.0,
+        popover_height: 560.0,
+        gui: ExtGuiSpec {
+            title: "CPU",
+            badge: "${fmt_fixed_1(pct)}%",
+            badge_color: col,
+            cards: [ExtCardSpec { title: "Processor", body: card_body }],
+            gauges: [
+                ExtGaugeSpec { label: "Total", value: pct_i, text: "${fmt_fixed_1(pct)}%" },
+                ExtGaugeSpec { label: "User", value: (clamp_pct(snap.cpu_user_pct) + 0.5).to_i64(), text: "${fmt_fixed_1(snap.cpu_user_pct)}%" },
+                ExtGaugeSpec { label: "System", value: (clamp_pct(snap.cpu_system_pct) + 0.5).to_i64(), text: "${fmt_fixed_1(snap.cpu_system_pct)}%" },
+            ],
+            chart: ExtChartSpec {
+                title: "CPU Utilization History",
+                style: "area",
+                points: sparkline_chart_points(hist.cpu, COLOR_CYAN),
+            },
+            table: ExtTableSpec {
+                title: "Top CPU Processes",
+                columns: ["PID", "Process", "CPU", "Memory"],
+                rows: proc_rows_cpu(snap.top_cpu_procs),
+            },
+        },
+    }
+}
+
+// MARK: - 2. GPU Slot
+
+pub fn build_gpu_slot(
+    snap: SystemTelemetry,
+    hist: TelemetryHistory,
+    mod_cfg: ModuleConfig
+) -> BarSlotSpec {
+    let kind = normalize_widget_kind(mod_cfg.widget_kind, "sparkline")
+    let pct = clamp_pct(snap.gpu_util_pct)
+    let pct_i = (pct + 0.5).to_i64()
+    let col = pct_color(pct, 80.0, 95.0)
+    let chart_col = if col == COLOR_GREEN { COLOR_PURPLE } else { col.clone() }
+    let vals: Vec<f64> = if kind == "bars" {
+        [clamp_pct(snap.gpu_util_pct), clamp_pct(snap.gpu_renderer_pct), clamp_pct(snap.gpu_tiler_pct)]
+    } else if hist.gpu.is_empty() {
+        [pct, pct]
+    } else {
+        hist.gpu.clone()
+    }
+    let slices: Vec<ExtPieSlice> = [
+        ExtPieSlice { label: "Active", value: pct, color: COLOR_PURPLE },
+        ExtPieSlice { label: "Idle", value: clamp_pct(100.0 - pct), color: COLOR_SLATE },
+    ]
+    let model = if snap.gpu_model.is_empty() { "Integrated GPU" } else { snap.gpu_model.clone() }
+    let card_body = "${model}\nIn-Use Memory: ${fmt_fixed_1(snap.gpu_mem_used_mb)} MB · Allocated: ${fmt_fixed_1(snap.gpu_mem_alloc_mb)} MB"
+
+    BarSlotSpec {
+        id: "gpu",
+        visible: mod_cfg.enabled && mod_cfg.show_in_bar,
+        widget_kind: kind,
+        symbol: "gpu",
+        title: if mod_cfg.show_title { "${pct_i}%" } else { "" },
+        tooltip: "GPU ${fmt_fixed_1(pct)}% · Renderer ${fmt_fixed_1(snap.gpu_renderer_pct)}% · Tiler ${fmt_fixed_1(snap.gpu_tiler_pct)}%",
+        widget_values: vals,
+        widget_color: chart_col,
+        widget_color2: COLOR_CYAN,
+        widget_top_text: "GPU",
+        widget_bottom_text: "${pct_i}%",
+        pie_slices: slices,
+        popover_width: 420.0,
+        popover_height: 460.0,
+        gui: ExtGuiSpec {
+            title: "GPU",
+            badge: "${fmt_fixed_1(pct)}%",
+            badge_color: col,
+            cards: [ExtCardSpec { title: "Graphics", body: card_body }],
+            gauges: [
+                ExtGaugeSpec { label: "Device", value: pct_i, text: "${fmt_fixed_1(pct)}%" },
+                ExtGaugeSpec { label: "Renderer", value: (clamp_pct(snap.gpu_renderer_pct) + 0.5).to_i64(), text: "${fmt_fixed_1(snap.gpu_renderer_pct)}%" },
+                ExtGaugeSpec { label: "Tiler", value: (clamp_pct(snap.gpu_tiler_pct) + 0.5).to_i64(), text: "${fmt_fixed_1(snap.gpu_tiler_pct)}%" },
+            ],
+            chart: ExtChartSpec {
+                title: "GPU Utilization History",
+                style: "area",
+                points: sparkline_chart_points(hist.gpu, COLOR_PURPLE),
+            },
+        },
+    }
+}
+
+// MARK: - 3. RAM Slot
+
+pub fn build_ram_slot(
+    snap: SystemTelemetry,
+    hist: TelemetryHistory,
+    mod_cfg: ModuleConfig,
+    cfg: BloodStatsConfig
+) -> BarSlotSpec {
+    let kind = normalize_widget_kind(mod_cfg.widget_kind, "donut")
+    let pct = clamp_pct(snap.ram_used_pct)
+    let pct_i = (pct + 0.5).to_i64()
+    let col = if snap.ram_pressure == "critical" {
+        COLOR_RED
+    } else if snap.ram_pressure == "warn" {
+        COLOR_AMBER
+    } else {
+        pct_color(pct, cfg.ram_warn_pct.to_f64(), 95.0)
+    }
+    let slices: Vec<ExtPieSlice> = [
+        ExtPieSlice { label: "Active", value: snap.ram_active_gb, color: COLOR_CYAN },
+        ExtPieSlice { label: "Wired", value: snap.ram_wired_gb, color: COLOR_AMBER },
+        ExtPieSlice { label: "Compressed", value: snap.ram_compressed_gb, color: COLOR_PURPLE },
+        ExtPieSlice { label: "Free", value: snap.ram_free_gb, color: COLOR_SLATE },
+    ]
+    let swap_pct = if snap.swap_total_gb > 0.0 {
+        (clamp_pct((snap.swap_used_gb / snap.swap_total_gb) * 100.0) + 0.5).to_i64()
+    } else {
+        0
+    }
+    let card_body = "Used: ${fmt_gb(snap.ram_used_gb)} / ${fmt_gb(snap.ram_total_gb)} (${fmt_fixed_1(pct)}%) · Pressure: ${snap.ram_pressure}\nActive: ${fmt_gb(snap.ram_active_gb)} · Wired: ${fmt_gb(snap.ram_wired_gb)} · Compressed: ${fmt_gb(snap.ram_compressed_gb)}\nCached: ${fmt_gb(snap.ram_cached_gb)} · Free: ${fmt_gb(snap.ram_free_gb)} · Swap: ${fmt_gb(snap.swap_used_gb)} / ${fmt_gb(snap.swap_total_gb)}"
+
+    BarSlotSpec {
+        id: "ram",
+        visible: mod_cfg.enabled && mod_cfg.show_in_bar,
+        widget_kind: kind,
+        symbol: "memorychip",
+        title: if mod_cfg.show_title { "${pct_i}%" } else { "" },
+        tooltip: "Memory ${fmt_gb(snap.ram_used_gb)} / ${fmt_gb(snap.ram_total_gb)} (${fmt_fixed_1(pct)}%) · Pressure: ${snap.ram_pressure}",
+        widget_values: if hist.ram.is_empty() { [pct, pct] } else { hist.ram.clone() },
+        widget_color: col.clone(),
+        widget_color2: COLOR_PURPLE,
+        widget_top_text: "RAM",
+        widget_bottom_text: "${pct_i}%",
+        pie_slices: slices,
+        popover_width: 440.0,
+        popover_height: 560.0,
+        gui: ExtGuiSpec {
+            title: "Memory",
+            badge: "${fmt_fixed_1(pct)}% · ${snap.ram_pressure.upper()}",
+            badge_color: col.clone(),
+            cards: [ExtCardSpec { title: "Unified Memory", body: card_body }],
+            gauges: [
+                ExtGaugeSpec { label: "Memory Used", value: pct_i, text: "${fmt_gb(snap.ram_used_gb)} / ${fmt_gb(snap.ram_total_gb)}" },
+                ExtGaugeSpec { label: "Swap", value: swap_pct, text: "${fmt_gb(snap.swap_used_gb)} / ${fmt_gb(snap.swap_total_gb)}" },
+            ],
+            chart: ExtChartSpec {
+                title: "Memory Usage History",
+                style: "area",
+                points: sparkline_chart_points(hist.ram, col),
+            },
+            table: ExtTableSpec {
+                title: "Top Memory Processes",
+                columns: ["PID", "Process", "Memory", "CPU"],
+                rows: proc_rows_mem(snap.top_mem_procs),
+            },
+        },
+    }
+}
+
+// MARK: - 4. Disk Slot
+
+pub fn build_disk_slot(
+    snap: SystemTelemetry,
+    hist: TelemetryHistory,
+    mod_cfg: ModuleConfig
+) -> BarSlotSpec {
+    let kind = normalize_widget_kind(mod_cfg.widget_kind, "dual_label")
+    let pvol_opt = primary_volume(snap)
+    let vol_pct: f64 = 0.0
+    let vol_label: str = "No mounted volumes reported"
+    let vol_slices: Vec<ExtPieSlice> = []
+    match pvol_opt {
+        .Some(v) => {
+            vol_pct = clamp_pct(v.used_pct)
+            vol_label = "${v.name}: ${fmt_gb(v.used_gb)} / ${fmt_gb(v.total_gb)} (${fmt_fixed_1(v.used_pct)}%)"
+            vol_slices = [
+                ExtPieSlice { label: "Used", value: v.used_gb, color: COLOR_CYAN },
+                ExtPieSlice { label: "Free", value: v.free_gb, color: COLOR_SLATE },
+            ]
+        }
+        .None => {}
+    }
+    let vol_rows: Vec<Vec<str>> = []
+    for v in snap.volumes {
+        let kind_tag = if v.is_internal { "Internal" } else { "External" }
+        vol_rows.push([
+            truncate_utf8(v.name, 20u64),
+            kind_tag,
+            fmt_gb(v.used_gb),
+            fmt_gb(v.free_gb),
+            "${fmt_fixed_1(v.used_pct)}%",
+        ])
+    }
+    let r_short = fmt_bytes_rate_short(snap.disk_read_bps)
+    let w_short = fmt_bytes_rate_short(snap.disk_write_bps)
+    let vals: Vec<f64> = if kind == "dual_sparkline" {
+        concat_dual_series(hist.disk_r_norm, hist.disk_w_norm)
+    } else if hist.disk_r_norm.is_empty() {
+        [0.0, 0.0]
+    } else {
+        hist.disk_r_norm.clone()
+    }
+    let card_body = "Read: ${fmt_bytes_rate(snap.disk_read_bps)} (Total ${fmt_gb(snap.disk_total_read_gb)})\nWrite: ${fmt_bytes_rate(snap.disk_write_bps)} (Total ${fmt_gb(snap.disk_total_write_gb)})\n${vol_label}"
+
+    BarSlotSpec {
+        id: "disk",
+        visible: mod_cfg.enabled && mod_cfg.show_in_bar,
+        widget_kind: kind,
+        symbol: "internaldrive",
+        title: if mod_cfg.show_title { "${(vol_pct + 0.5).to_i64()}%" } else { "" },
+        tooltip: "Disk R ${fmt_bytes_rate(snap.disk_read_bps)} · W ${fmt_bytes_rate(snap.disk_write_bps)} · ${vol_label}",
+        widget_values: vals,
+        widget_color: COLOR_CYAN,
+        widget_color2: COLOR_AMBER,
+        widget_top_text: "R ${r_short}",
+        widget_bottom_text: "W ${w_short}",
+        pie_slices: vol_slices,
+        popover_width: 460.0,
+        popover_height: 500.0,
+        gui: ExtGuiSpec {
+            title: "Storage & Disk I/O",
+            badge: "${(vol_pct + 0.5).to_i64()}% USED",
+            badge_color: pct_color(vol_pct, 80.0, 92.0),
+            cards: [ExtCardSpec { title: "Throughput & Primary Volume", body: card_body }],
+            gauges: [
+                ExtGaugeSpec { label: "Primary Volume", value: (vol_pct + 0.5).to_i64(), text: "${fmt_fixed_1(vol_pct)}%" },
+            ],
+            chart: ExtChartSpec {
+                title: "Disk Read Activity (Normalized)",
+                style: "area",
+                points: sparkline_chart_points(hist.disk_r_norm, COLOR_CYAN),
+            },
+            table: ExtTableSpec {
+                title: "Mounted Volumes",
+                columns: ["Volume", "Type", "Used", "Free", "Use %"],
+                rows: vol_rows,
+            },
+        },
+    }
+}
+
+// MARK: - 5. Network Slot
+
+pub fn build_net_slot(
+    snap: SystemTelemetry,
+    hist: TelemetryHistory,
+    mod_cfg: ModuleConfig
+) -> BarSlotSpec {
+    let kind = normalize_widget_kind(mod_cfg.widget_kind, "dual_label")
+    let rx_short = fmt_bytes_rate_short(snap.net_rx_bps)
+    let tx_short = fmt_bytes_rate_short(snap.net_tx_bps)
+    let iface = if snap.net_iface.is_empty() { "en0" } else { snap.net_iface.clone() }
+    let ip = if snap.net_local_ip.is_empty() { "No IPv4" } else { snap.net_local_ip.clone() }
+    let vals: Vec<f64> = if kind == "dual_sparkline" {
+        concat_dual_series(hist.net_rx_norm, hist.net_tx_norm)
+    } else if hist.net_rx_norm.is_empty() {
+        [0.0, 0.0]
+    } else {
+        hist.net_rx_norm.clone()
+    }
+    let card_body = "Interface: ${iface} · Local IP: ${ip}\nDownload: ${fmt_bytes_rate(snap.net_rx_bps)} (Session ${fmt_fixed_1(snap.net_session_rx_mb)} MB)\nUpload: ${fmt_bytes_rate(snap.net_tx_bps)} (Session ${fmt_fixed_1(snap.net_session_tx_mb)} MB)"
+
+    BarSlotSpec {
+        id: "net",
+        visible: mod_cfg.enabled && mod_cfg.show_in_bar,
+        widget_kind: kind,
+        symbol: "network",
+        title: if mod_cfg.show_title { "↓${rx_short}" } else { "" },
+        tooltip: "Network (${iface} ${ip}) · ↓ ${fmt_bytes_rate(snap.net_rx_bps)} · ↑ ${fmt_bytes_rate(snap.net_tx_bps)}",
+        widget_values: vals,
+        widget_color: COLOR_CYAN,
+        widget_color2: COLOR_AMBER,
+        widget_top_text: "↓ ${rx_short}",
+        widget_bottom_text: "↑ ${tx_short}",
+        popover_width: 420.0,
+        popover_height: 460.0,
+        gui: ExtGuiSpec {
+            title: "Network",
+            badge: "${iface} · ${ip}",
+            badge_color: if snap.net_local_ip.is_empty() { COLOR_AMBER } else { COLOR_GREEN },
+            cards: [ExtCardSpec { title: "Active Link", body: card_body }],
+            chart: ExtChartSpec {
+                title: "Download Activity (Normalized)",
+                style: "area",
+                points: sparkline_chart_points(hist.net_rx_norm, COLOR_CYAN),
+            },
+            table: ExtTableSpec {
+                title: "Traffic Counters",
+                columns: ["Direction", "Current Rate", "Session Total"],
+                rows: [
+                    ["Download", fmt_bytes_rate(snap.net_rx_bps), "${fmt_fixed_1(snap.net_session_rx_mb)} MB"],
+                    ["Upload", fmt_bytes_rate(snap.net_tx_bps), "${fmt_fixed_1(snap.net_session_tx_mb)} MB"],
+                ],
+            },
+        },
+    }
+}
+
+// MARK: - 6. Battery Slot
+
+pub fn build_battery_slot(
+    snap: SystemTelemetry,
+    mod_cfg: ModuleConfig,
+    cfg: BloodStatsConfig
+) -> BarSlotSpec {
+    let kind = normalize_widget_kind(mod_cfg.widget_kind, "battery")
+    let pct = clamp_pct(snap.battery_pct.to_f64())
+    let chg_flag = if snap.battery_charging { 1.0 } else { 0.0 }
+    let col = if snap.battery_charging {
+        COLOR_GREEN
+    } else if snap.battery_pct <= cfg.battery_low_pct {
+        COLOR_RED
+    } else if snap.battery_pct <= 30 {
+        COLOR_AMBER
+    } else {
+        COLOR_GREEN
+    }
+    let state_txt = if !snap.battery_present {
+        "AC Desktop"
+    } else if snap.battery_charging {
+        "Charging"
+    } else if snap.battery_ac {
+        "AC Power"
+    } else {
+        "On Battery"
+    }
+    let time_txt = if snap.battery_time_min > 0 {
+        let h = snap.battery_time_min / 60
+        let m = snap.battery_time_min % 60
+        "${h}h ${m}m"
+    } else {
+        "-"
+    }
+    let slices: Vec<ExtPieSlice> = [
+        ExtPieSlice { label: "Charge", value: pct, color: col.clone() },
+        ExtPieSlice { label: "Empty", value: clamp_pct(100.0 - pct), color: COLOR_SLATE },
+    ]
+    let card_body = "State: ${state_txt} · Charge: ${snap.battery_pct}% · Time Remaining: ${time_txt}\nHealth: ${snap.battery_health_pct}% · Cycles: ${snap.battery_cycles} · Adapter: ${snap.battery_adapter_watts} W"
+
+    BarSlotSpec {
+        id: "battery",
+        visible: mod_cfg.enabled && mod_cfg.show_in_bar && snap.battery_present,
+        widget_kind: kind,
+        symbol: if snap.battery_charging { "battery.100.bolt" } else { "battery.75" },
+        title: if mod_cfg.show_title { "${snap.battery_pct}%" } else { "" },
+        tooltip: "Battery ${snap.battery_pct}% (${state_txt}) · Health ${snap.battery_health_pct}% · ${snap.battery_cycles} cycles",
+        widget_values: [pct, chg_flag],
+        widget_color: col.clone(),
+        widget_top_text: "BAT",
+        widget_bottom_text: "${snap.battery_pct}%",
+        pie_slices: slices,
+        popover_width: 420.0,
+        popover_height: 460.0,
+        gui: ExtGuiSpec {
+            title: "Battery & Power",
+            badge: "${snap.battery_pct}% · ${state_txt.upper()}",
+            badge_color: col,
+            cards: [ExtCardSpec { title: "Power Summary", body: card_body }],
+            gauges: [
+                ExtGaugeSpec { label: "Charge", value: snap.battery_pct, text: "${snap.battery_pct}%" },
+                ExtGaugeSpec { label: "Health", value: snap.battery_health_pct, text: "${snap.battery_health_pct}% (${snap.battery_cycles} cycles)" },
+            ],
+            table: ExtTableSpec {
+                title: "Electrical Telemetry",
+                columns: ["Metric", "Value"],
+                rows: [
+                    ["Power Draw", "${fmt_fixed_1(snap.battery_watts)} W"],
+                    ["Voltage", "${fmt_fixed_1(snap.battery_voltage_v)} V"],
+                    ["Temperature", "${fmt_fixed_1(snap.battery_temp_c)} °C"],
+                    ["Adapter", "${snap.battery_adapter_watts} W"],
+                    ["Time Remaining", time_txt],
+                ],
+            },
+        },
+    }
+}
+
+// MARK: - 7. Sensors & Fans Slot
+
+pub fn build_sensors_slot(
+    snap: SystemTelemetry,
+    mod_cfg: ModuleConfig,
+    cfg: BloodStatsConfig
+) -> BarSlotSpec {
+    let kind = normalize_widget_kind(mod_cfg.widget_kind, "symbol")
+    let peak = max_temp_c(snap)
+    let col = if snap.thermal_state == "Critical" || peak >= cfg.temp_warn_c.to_f64() {
+        COLOR_RED
+    } else if snap.thermal_state == "Serious" || snap.thermal_state == "Fair" || peak >= (cfg.temp_warn_c - 10).to_f64() {
+        COLOR_AMBER
+    } else {
+        COLOR_GREEN
+    }
+    let temp_label = if peak > 0.0 { "${(peak + 0.5).to_i64()}°C" } else { snap.thermal_state.clone() }
+    let fans_txt = if snap.fan_rpms.is_empty() {
+        "Passive / 0 RPM"
+    } else {
+        let out = ""
+        let i: u64 = 0u64
+        while i < snap.fan_rpms.len() {
+            if i > 0u64 { out = "${out} · " }
+            out = "${out}Fan ${i}: ${snap.fan_rpms[i]} RPM"
+            i = i + 1u64
+        }
+        out
+    }
+    let rows: Vec<Vec<str>> = []
+    for s in snap.sensors {
+        rows.push([s.label.clone(), "${fmt_fixed_1(s.value)} ${s.unit}", s.key.clone()])
+    }
+    let card_body = "Thermal State: ${snap.thermal_state}\nPeak Temperature: ${temp_label}\nFans: ${fans_txt}"
+
+    BarSlotSpec {
+        id: "sensors",
+        visible: mod_cfg.enabled && mod_cfg.show_in_bar,
+        widget_kind: kind,
+        symbol: "thermometer.medium",
+        title: if mod_cfg.show_title { temp_label.clone() } else { "" },
+        tooltip: "Thermal: ${snap.thermal_state} · Peak ${temp_label} · ${fans_txt}",
+        widget_values: [clamp_pct(peak)],
+        widget_color: col.clone(),
+        widget_top_text: "TMP",
+        widget_bottom_text: temp_label.clone(),
+        popover_width: 430.0,
+        popover_height: 480.0,
+        gui: ExtGuiSpec {
+            title: "Sensors & Thermals",
+            badge: "${snap.thermal_state.upper()} · ${temp_label}",
+            badge_color: col,
+            cards: [ExtCardSpec { title: "Thermal Overview", body: card_body }],
+            gauges: [
+                ExtGaugeSpec { label: "Peak Temp", value: (clamp_pct(peak) + 0.5).to_i64(), text: temp_label },
+            ],
+            table: ExtTableSpec {
+                title: "Hardware Sensors",
+                columns: ["Sensor", "Reading", "Key"],
+                rows: rows,
+            },
+        },
+    }
+}
+
+// MARK: - 8. Bluetooth Slot
+
+pub fn build_bluetooth_slot(
+    snap: SystemTelemetry,
+    mod_cfg: ModuleConfig
+) -> BarSlotSpec {
+    let kind = normalize_widget_kind(mod_cfg.widget_kind, "symbol")
+    let has_devs = !snap.bluetooth_devices.is_empty()
+    let min_pct: i64 = 100
+    let rows: Vec<Vec<str>> = []
+    for d in snap.bluetooth_devices {
+        if d.battery_pct < min_pct {
+            min_pct = d.battery_pct
+        }
+        rows.push([truncate_utf8(d.name, 26u64), "${d.battery_pct}%", d.transport.clone()])
+    }
+    let col = if !has_devs {
+        COLOR_SLATE
+    } else if min_pct <= 15 {
+        COLOR_RED
+    } else if min_pct <= 30 {
+        COLOR_AMBER
+    } else {
+        COLOR_CYAN
+    }
+    let label = if has_devs { "${min_pct}%" } else { "-" }
+    let card_body = if has_devs {
+        "Connected HID peripherals: ${snap.bluetooth_devices.len()} · Lowest battery: ${min_pct}%"
+    } else {
+        "No battery-reporting Bluetooth HID peripherals detected."
+    }
+
+    BarSlotSpec {
+        id: "bluetooth",
+        visible: mod_cfg.enabled && mod_cfg.show_in_bar && has_devs,
+        widget_kind: kind,
+        symbol: "wave.3.right",
+        title: if mod_cfg.show_title { label.clone() } else { "" },
+        tooltip: "Bluetooth HID (${snap.bluetooth_devices.len()} devices) · Lowest battery ${label}",
+        widget_values: [clamp_pct(min_pct.to_f64())],
+        widget_color: col.clone(),
+        widget_top_text: "BT",
+        widget_bottom_text: label,
+        popover_width: 400.0,
+        popover_height: 400.0,
+        gui: ExtGuiSpec {
+            title: "Bluetooth Devices",
+            badge: "${snap.bluetooth_devices.len()} CONNECTED",
+            badge_color: col,
+            cards: [ExtCardSpec { title: "Peripherals", body: card_body }],
+            table: ExtTableSpec {
+                title: "Battery Levels",
+                columns: ["Device", "Battery", "Transport"],
+                rows: rows,
+            },
+        },
+    }
+}
+
+// MARK: - 9. World Clock Slot
+
+pub fn build_clock_slot(
+    epoch_secs: i64,
+    mod_cfg: ModuleConfig,
+    cfg: BloodStatsConfig
+) -> BarSlotSpec {
+    let kind = normalize_widget_kind(mod_cfg.widget_kind, "dual_label")
+    let zones = if cfg.clock_zones.is_empty() { default_clock_zones() } else { cfg.clock_zones.clone() }
+    let primary = zones[0].clone()
+    let primary_hhmm = format_world_clock(epoch_secs, primary.offset_min)
+    let rows: Vec<Vec<str>> = []
+    for z in zones {
+        let hhmm = format_world_clock(epoch_secs, z.offset_min)
+        let full = format_world_datetime(epoch_secs, z.offset_min)
+        rows.push([z.label.clone(), format_utc_offset(z.offset_min), hhmm, full])
+    }
+    let utc_now = format_world_datetime(epoch_secs, 0)
+
+    BarSlotSpec {
+        id: "clock",
+        visible: mod_cfg.enabled && mod_cfg.show_in_bar,
+        widget_kind: kind,
+        symbol: "clock",
+        title: if mod_cfg.show_title { "${primary.label} ${primary_hhmm}" } else { "" },
+        tooltip: "World Clock — ${primary.label} ${primary_hhmm} · UTC ${utc_now}",
+        widget_color: COLOR_CYAN,
+        widget_color2: "#FFFFFF",
+        widget_top_text: primary.label.clone(),
+        widget_bottom_text: primary_hhmm.clone(),
+        popover_width: 420.0,
+        popover_height: 400.0,
+        gui: ExtGuiSpec {
+            title: "World Clocks",
+            badge: "${primary.label} ${primary_hhmm}",
+            badge_color: COLOR_CYAN,
+            cards: [ExtCardSpec { title: "Reference UTC", body: "UTC: ${utc_now}\nConfigured zones: ${zones.len()}" }],
+            table: ExtTableSpec {
+                title: "Time Zones",
+                columns: ["Zone", "Offset", "Time", "Date & Time"],
+                rows: rows,
+            },
+        },
+    }
+}
+
+/// Build all 9 built-in hardware module `BarSlotSpec` descriptors in canonical menu-bar order.
+pub fn build_all_hw_slots(
+    snap: SystemTelemetry,
+    hist: TelemetryHistory,
+    epoch_secs: i64,
+    cfg: BloodStatsConfig
+) -> Vec<BarSlotSpec> {
+    [
+        build_cpu_slot(snap, hist, find_module_config(cfg, "cpu"), cfg),
+        build_gpu_slot(snap, hist, find_module_config(cfg, "gpu")),
+        build_ram_slot(snap, hist, find_module_config(cfg, "ram"), cfg),
+        build_disk_slot(snap, hist, find_module_config(cfg, "disk")),
+        build_net_slot(snap, hist, find_module_config(cfg, "net")),
+        build_battery_slot(snap, find_module_config(cfg, "battery"), cfg),
+        build_sensors_slot(snap, find_module_config(cfg, "sensors"), cfg),
+        build_bluetooth_slot(snap, find_module_config(cfg, "bluetooth")),
+        build_clock_slot(epoch_secs, find_module_config(cfg, "clock"), cfg),
+    ]
+}
+
+// MARK: - Extension Slot Builder (`bloodstats.extension.v1`)
+
+/// Convert an extension manifest + poll output + resolved config into a unified `BarSlotSpec`.
+pub fn build_extension_slot(
+    manifest: ExtManifest,
+    poll_out: ExtPollOutput,
+    cfg_entries: Vec<ExtConfigEntry>
+) -> BarSlotSpec {
+    let fallback_kind = normalize_widget_kind(manifest.widget_defaults.kind, "symbol")
+    let raw_kind = if !poll_out.widget.kind.trim().is_empty() {
+        poll_out.widget.kind.clone()
+    } else {
+        fallback_kind.clone()
+    }
+    let chosen_kind = if manifest.widget_defaults.allow_style_override {
+        let ov = ext_config_get(cfg_entries, "widget_style", "")
+        if !ov.trim().is_empty() {
+            normalize_widget_kind(ov, raw_kind)
+        } else {
+            normalize_widget_kind(raw_kind, fallback_kind)
+        }
+    } else {
+        normalize_widget_kind(raw_kind, fallback_kind)
+    }
+
+    let sym = if !poll_out.widget.symbol.is_empty() {
+        poll_out.widget.symbol.clone()
+    } else if !manifest.widget_defaults.symbol.is_empty() {
+        manifest.widget_defaults.symbol.clone()
+    } else {
+        "puzzlepiece.extension.fill"
+    }
+
+    let gui = poll_out.gui.clone()
+    if gui.title.is_empty() {
+        gui.title = manifest.name.clone()
+    }
+    if !poll_out.ok && gui.cards.is_empty() {
+        let msg = if poll_out.error.is_empty() { "Extension poll failed" } else { poll_out.error.clone() }
+        gui.badge = "ERROR"
+        gui.badge_color = COLOR_RED
+        gui.cards.push(ExtCardSpec { title: "Extension Error", body: msg })
+    }
+
+    let title = if !poll_out.widget.title.is_empty() {
+        poll_out.widget.title.clone()
+    } else if !poll_out.ok {
+        "Err"
+    } else {
+        ""
+    }
+    let tooltip = if !poll_out.widget.tooltip.is_empty() {
+        poll_out.widget.tooltip.clone()
+    } else {
+        "${manifest.name} (${manifest.version})"
+    }
+
+    BarSlotSpec {
+        id: "ext_${manifest.id}",
+        visible: manifest.enabled,
+        widget_kind: chosen_kind,
+        symbol: sym,
+        title: title,
+        tooltip: tooltip,
+        widget_values: poll_out.widget.values.clone(),
+        widget_color: if poll_out.widget.color.is_empty() {
+            if poll_out.ok { COLOR_CYAN } else { COLOR_RED }
+        } else {
+            poll_out.widget.color.clone()
+        },
+        widget_color2: poll_out.widget.color2.clone(),
+        widget_top_text: poll_out.widget.top_text.clone(),
+        widget_bottom_text: poll_out.widget.bottom_text.clone(),
+        pie_slices: poll_out.widget.pie_slices.clone(),
+        popover_width: manifest.popover_width.to_f64(),
+        popover_height: manifest.popover_height.to_f64(),
+        gui: gui,
+    }
+}
+
+// MARK: - Dashboard Summary Formatters & Hardware Alerts
+
+/// Build summary table rows (`[Module, Bar, Summary]`) for all 9 hardware modules.
+pub fn format_overview_rows(
+    snap: SystemTelemetry,
+    epoch_secs: i64,
+    cfg: BloodStatsConfig
+) -> Vec<Vec<str>> {
+    let pvol = match primary_volume(snap) {
+        .Some(v) => "${fmt_gb(v.used_gb)}/${fmt_gb(v.total_gb)} (${fmt_fixed_1(v.used_pct)}%)",
+        .None => "-",
+    }
+    let bat = if snap.battery_present {
+        let st = if snap.battery_charging { "Charging" } else if snap.battery_ac { "AC" } else { "Battery" }
+        "${snap.battery_pct}% (${st}, Health ${snap.battery_health_pct}%)"
+    } else {
+        "Desktop (AC only)"
+    }
+    let peak_t = max_temp_c(snap)
+    let therm = if peak_t > 0.0 { "${fmt_fixed_1(peak_t)}°C · ${snap.thermal_state}" } else { snap.thermal_state.clone() }
+    let bt = if snap.bluetooth_devices.is_empty() {
+        "No HID peripherals"
+    } else {
+        "${snap.bluetooth_devices.len()} connected"
+    }
+    let zones = if cfg.clock_zones.is_empty() { default_clock_zones() } else { cfg.clock_zones.clone() }
+    let clk = "${zones[0].label} ${format_world_clock(epoch_secs, zones[0].offset_min)}"
+
+    let m_cpu = find_module_config(cfg, "cpu")
+    let m_gpu = find_module_config(cfg, "gpu")
+    let m_ram = find_module_config(cfg, "ram")
+    let m_disk = find_module_config(cfg, "disk")
+    let m_net = find_module_config(cfg, "net")
+    let m_bat = find_module_config(cfg, "battery")
+    let m_sen = find_module_config(cfg, "sensors")
+    let m_bt = find_module_config(cfg, "bluetooth")
+    let m_clk = find_module_config(cfg, "clock")
+
+    [
+        ["CPU", if m_cpu.enabled { m_cpu.widget_kind } else { "off" }, "${fmt_fixed_1(snap.cpu_total_pct)}% · Load ${fmt_fixed_1(snap.load_1)}"],
+        ["GPU", if m_gpu.enabled { m_gpu.widget_kind } else { "off" }, "${fmt_fixed_1(snap.gpu_util_pct)}% · ${fmt_fixed_1(snap.gpu_mem_used_mb)} MB"],
+        ["RAM", if m_ram.enabled { m_ram.widget_kind } else { "off" }, "${fmt_gb(snap.ram_used_gb)}/${fmt_gb(snap.ram_total_gb)} (${fmt_fixed_1(snap.ram_used_pct)}%)"],
+        ["Disk", if m_disk.enabled { m_disk.widget_kind } else { "off" }, "R ${fmt_bytes_rate(snap.disk_read_bps)} · W ${fmt_bytes_rate(snap.disk_write_bps)} · ${pvol}"],
+        ["Network", if m_net.enabled { m_net.widget_kind } else { "off" }, "↓ ${fmt_bytes_rate(snap.net_rx_bps)} · ↑ ${fmt_bytes_rate(snap.net_tx_bps)} (${snap.net_iface})"],
+        ["Battery", if m_bat.enabled { m_bat.widget_kind } else { "off" }, bat],
+        ["Sensors", if m_sen.enabled { m_sen.widget_kind } else { "off" }, therm],
+        ["Bluetooth", if m_bt.enabled { m_bt.widget_kind } else { "off" }, bt],
+        ["Clock", if m_clk.enabled { m_clk.widget_kind } else { "off" }, clk],
+    ]
+}
+
+/// Produce a crisp multi-line text breakdown for any hardware module ID.
+pub fn format_module_detail_log(
+    module_id: str,
+    snap: SystemTelemetry,
+    epoch_secs: i64,
+    cfg: BloodStatsConfig
+) -> str {
+    match module_id.trim().lower() {
+        "cpu" => "Host: ${snap.host_name} (${snap.os_version}, ${snap.arch})\nCPU: ${snap.cpu_model} (${snap.cpu_logical_cores} cores: ${snap.cpu_p_cores}P/${snap.cpu_e_cores}E)\nUsage: ${fmt_fixed_1(snap.cpu_total_pct)}% (user ${fmt_fixed_1(snap.cpu_user_pct)}%, sys ${fmt_fixed_1(snap.cpu_system_pct)}%, idle ${fmt_fixed_1(snap.cpu_idle_pct)}%)\nLoad Avg: ${fmt_fixed_1(snap.load_1)}, ${fmt_fixed_1(snap.load_5)}, ${fmt_fixed_1(snap.load_15)} · Uptime: ${fmt_uptime(snap.uptime_s)}",
+        "gpu" => "GPU: ${snap.gpu_model}\nUtilization: ${fmt_fixed_1(snap.gpu_util_pct)}% (Renderer ${fmt_fixed_1(snap.gpu_renderer_pct)}%, Tiler ${fmt_fixed_1(snap.gpu_tiler_pct)}%)\nMemory: ${fmt_fixed_1(snap.gpu_mem_used_mb)} MB in use / ${fmt_fixed_1(snap.gpu_mem_alloc_mb)} MB allocated",
+        "ram" => "RAM: ${fmt_gb(snap.ram_used_gb)} / ${fmt_gb(snap.ram_total_gb)} (${fmt_fixed_1(snap.ram_used_pct)}%, pressure=${snap.ram_pressure})\nActive: ${fmt_gb(snap.ram_active_gb)} · Wired: ${fmt_gb(snap.ram_wired_gb)} · Compressed: ${fmt_gb(snap.ram_compressed_gb)}\nCached: ${fmt_gb(snap.ram_cached_gb)} · Free: ${fmt_gb(snap.ram_free_gb)} · Swap: ${fmt_gb(snap.swap_used_gb)} / ${fmt_gb(snap.swap_total_gb)}",
+        "disk" => "Disk I/O: Read ${fmt_bytes_rate(snap.disk_read_bps)} · Write ${fmt_bytes_rate(snap.disk_write_bps)}\nLifetime: Read ${fmt_gb(snap.disk_total_read_gb)} · Write ${fmt_gb(snap.disk_total_write_gb)}\nMounted volumes: ${snap.volumes.len()}",
+        "net" => "Interface: ${snap.net_iface} · Local IP: ${snap.net_local_ip}\nThroughput: ↓ ${fmt_bytes_rate(snap.net_rx_bps)} · ↑ ${fmt_bytes_rate(snap.net_tx_bps)}\nSession Totals: ↓ ${fmt_fixed_1(snap.net_session_rx_mb)} MB · ↑ ${fmt_fixed_1(snap.net_session_tx_mb)} MB",
+        "battery" => if snap.battery_present {
+            "Battery: ${snap.battery_pct}% (charging=${snap.battery_charging}, ac=${snap.battery_ac})\nHealth: ${snap.battery_health_pct}% · Cycles: ${snap.battery_cycles} · Power: ${fmt_fixed_1(snap.battery_watts)} W @ ${fmt_fixed_1(snap.battery_voltage_v)} V"
+        } else {
+            "No internal battery detected (desktop Mac on AC power)."
+        },
+        "sensors" => "Thermal State: ${snap.thermal_state} · Peak Temp: ${fmt_fixed_1(max_temp_c(snap))}°C\nSensors: ${snap.sensors.len()} · Fans: ${snap.fan_rpms.len()}",
+        "bluetooth" => "Connected Bluetooth HID peripherals: ${snap.bluetooth_devices.len()}",
+        "clock" => {
+            let zones = if cfg.clock_zones.is_empty() { default_clock_zones() } else { cfg.clock_zones.clone() }
+            let out = "UTC: ${format_world_datetime(epoch_secs, 0)}"
+            for z in zones {
+                out = "${out}\n${z.label} (${format_utc_offset(z.offset_min)}): ${format_world_datetime(epoch_secs, z.offset_min)}"
+            }
+            out
+        }
+        _ => "Unknown module: ${module_id}",
+    }
+}
+
+/// Format rows (`[ID, Name, State, Interval, Status]`) for the Extensions tab table in Settings.
+pub fn format_extensions_table_rows(states: Vec<ExtRuntimeState>) -> Vec<Vec<str>> {
+    let rows: Vec<Vec<str>> = []
+    for st in states {
+        let state_txt = if st.enabled { "Enabled" } else { "Disabled" }
+        let kind_tag = if st.manifest.builtin { "built-in" } else { "external" }
+        let status_txt = if !st.enabled {
+            "Paused"
+        } else if st.poll_count == 0u64 {
+            "Waiting..."
+        } else if st.last_output.ok {
+            if !st.last_output.gui.badge.is_empty() { st.last_output.gui.badge.clone() } else { "OK" }
+        } else if !st.last_error.is_empty() {
+            truncate_utf8(st.last_error, 32u64)
+        } else {
+            truncate_utf8(st.last_output.error, 32u64)
+        }
+        rows.push([
+            st.manifest.id.clone(),
+            "${st.manifest.name} (${kind_tag})",
+            state_txt,
+            "${st.manifest.poll_interval_s}s",
+            status_txt,
+        ])
+    }
+    rows
+}
+
+/// Evaluate local hardware telemetry against configured warning thresholds to produce alert items.
+pub fn evaluate_hw_alerts(snap: SystemTelemetry, cfg: BloodStatsConfig) -> Vec<ExtAlertItem> {
+    let alerts: Vec<ExtAlertItem> = []
+    if !cfg.notify_banners && !cfg.alarm_popups {
+        return alerts
+    }
+    if snap.cpu_total_pct >= cfg.cpu_warn_pct.to_f64() {
+        alerts.push(ExtAlertItem {
+            priority: if snap.cpu_total_pct >= 95.0 { 1 } else { 2 },
+            fingerprint: "hw|cpu_high",
+            title: "High CPU Usage (${fmt_fixed_1(snap.cpu_total_pct)}%)",
+            subtitle: "Threshold ${cfg.cpu_warn_pct}%",
+            body: "CPU utilization is ${fmt_fixed_1(snap.cpu_total_pct)}% (Load ${fmt_fixed_1(snap.load_1)}).",
+            sound: cfg.alarm_sound.clone(),
+            popup: cfg.alarm_popups && snap.cpu_total_pct >= 95.0,
+        })
+    }
+    if snap.ram_used_pct >= cfg.ram_warn_pct.to_f64() || snap.ram_pressure == "critical" {
+        alerts.push(ExtAlertItem {
+            priority: if snap.ram_pressure == "critical" || snap.ram_used_pct >= 95.0 { 1 } else { 2 },
+            fingerprint: "hw|ram_high",
+            title: "High Memory Usage (${fmt_fixed_1(snap.ram_used_pct)}%)",
+            subtitle: "Pressure: ${snap.ram_pressure}",
+            body: "Memory usage is ${fmt_gb(snap.ram_used_gb)} / ${fmt_gb(snap.ram_total_gb)} (Swap ${fmt_gb(snap.swap_used_gb)}).",
+            sound: cfg.alarm_sound.clone(),
+            popup: cfg.alarm_popups && (snap.ram_pressure == "critical" || snap.ram_used_pct >= 95.0),
+        })
+    }
+    let peak_t = max_temp_c(snap)
+    if peak_t >= cfg.temp_warn_c.to_f64() || snap.thermal_state == "Critical" {
+        alerts.push(ExtAlertItem {
+            priority: 1,
+            fingerprint: "hw|temp_high",
+            title: "High Thermal Reading (${fmt_fixed_1(peak_t)}°C)",
+            subtitle: "Thermal State: ${snap.thermal_state}",
+            body: "Peak sensor reached ${fmt_fixed_1(peak_t)}°C (threshold ${cfg.temp_warn_c}°C).",
+            sound: cfg.alarm_sound.clone(),
+            popup: cfg.alarm_popups,
+        })
+    }
+    if snap.battery_present && !snap.battery_charging && !snap.battery_ac && snap.battery_pct <= cfg.battery_low_pct {
+        alerts.push(ExtAlertItem {
+            priority: 1,
+            fingerprint: "hw|battery_low",
+            title: "Low Battery (${snap.battery_pct}%)",
+            subtitle: "Threshold ${cfg.battery_low_pct}%",
+            body: "Battery dropped to ${snap.battery_pct}% on battery power (${snap.battery_time_min} min remaining).",
+            sound: cfg.alarm_sound.clone(),
+            popup: cfg.alarm_popups,
+        })
+    }
+    alerts
+}

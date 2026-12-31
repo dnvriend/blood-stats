@@ -1,0 +1,102 @@
+namespace blood_stats_core
+
+// Rolling 30-sample telemetry ring buffers and Swift Charts sparkline series builders (`caps: []`).
+
+pub const HISTORY_CAPACITY: u64 = 30u64
+
+/// Rolling 30-sample history buffers powering menu-bar sparklines and popover Swift Charts.
+@derive(Eq)
+pub struct TelemetryHistory {
+    pub cpu: Vec<f64> = []
+    pub gpu: Vec<f64> = []
+    pub ram: Vec<f64> = []
+    pub net_rx_norm: Vec<f64> = []
+    pub net_tx_norm: Vec<f64> = []
+    pub disk_r_norm: Vec<f64> = []
+    pub disk_w_norm: Vec<f64> = []
+    pub net_peak_bps: f64 = 1048576.0
+    pub disk_peak_bps: f64 = 10485760.0
+}
+
+pub fn new_history() -> TelemetryHistory {
+    TelemetryHistory {}
+}
+
+fn push_capped(mut buf: Vec<f64>, val: f64, cap: u64) {
+    let clamped = clamp_pct(val)
+    if buf.len() >= cap && cap > 0u64 {
+        let next: Vec<f64> = []
+        let start = (buf.len() - cap) + 1u64
+        let i = start
+        while i < buf.len() {
+            next.push(buf[i])
+            i = i + 1u64
+        }
+        next.push(clamped)
+        buf = next
+    } else {
+        buf.push(clamped)
+    }
+}
+
+fn update_adaptive_peak(cur_peak: f64, a: f64, b: f64, floor_bps: f64) -> f64 {
+    let hi = if a > b { a } else { b }
+    let decayed = cur_peak * 0.94
+    let base = if decayed < floor_bps { floor_bps } else { decayed }
+    if hi > base { hi } else { base }
+}
+
+/// Push a fresh `SystemTelemetry` sample into all rolling 30-sample ring buffers.
+pub fn push_telemetry_sample(mut hist: TelemetryHistory, snap: SystemTelemetry) {
+    push_capped(mut hist.cpu, snap.cpu_total_pct, HISTORY_CAPACITY)
+    push_capped(mut hist.gpu, snap.gpu_util_pct, HISTORY_CAPACITY)
+    push_capped(mut hist.ram, snap.ram_used_pct, HISTORY_CAPACITY)
+
+    hist.net_peak_bps = update_adaptive_peak(hist.net_peak_bps, snap.net_rx_bps, snap.net_tx_bps, 1048576.0)
+    let rx_pct = if hist.net_peak_bps > 0.0 { (snap.net_rx_bps / hist.net_peak_bps) * 100.0 } else { 0.0 }
+    let tx_pct = if hist.net_peak_bps > 0.0 { (snap.net_tx_bps / hist.net_peak_bps) * 100.0 } else { 0.0 }
+    push_capped(mut hist.net_rx_norm, rx_pct, HISTORY_CAPACITY)
+    push_capped(mut hist.net_tx_norm, tx_pct, HISTORY_CAPACITY)
+
+    hist.disk_peak_bps = update_adaptive_peak(hist.disk_peak_bps, snap.disk_read_bps, snap.disk_write_bps, 10485760.0)
+    let dr_pct = if hist.disk_peak_bps > 0.0 { (snap.disk_read_bps / hist.disk_peak_bps) * 100.0 } else { 0.0 }
+    let dw_pct = if hist.disk_peak_bps > 0.0 { (snap.disk_write_bps / hist.disk_peak_bps) * 100.0 } else { 0.0 }
+    push_capped(mut hist.disk_r_norm, dr_pct, HISTORY_CAPACITY)
+    push_capped(mut hist.disk_w_norm, dw_pct, HISTORY_CAPACITY)
+}
+
+/// Concatenate two equal-length series into a single `Vec<f64>` for `dual_sparkline` widgets.
+pub fn concat_dual_series(first: Vec<f64>, second: Vec<f64>) -> Vec<f64> {
+    let out: Vec<f64> = []
+    if first.len() < 2u64 {
+        let v = if first.is_empty() { 0.0 } else { first[0] }
+        out.push(v)
+        out.push(v)
+    } else {
+        for x in first { out.push(x) }
+    }
+    if second.len() < 2u64 {
+        let v = if second.is_empty() { 0.0 } else { second[0] }
+        out.push(v)
+        out.push(v)
+    } else {
+        for x in second { out.push(x) }
+    }
+    out
+}
+
+/// Convert rolling percentage samples into `blood_swift_kit.chart(...)` points `[["0", "12.5", color], ...]`.
+pub fn sparkline_chart_points(samples: Vec<f64>, color: str) -> Vec<Vec<str>> {
+    let pts: Vec<Vec<str>> = []
+    if samples.is_empty() {
+        pts.push(["0", "0.0", color.clone()])
+        pts.push(["1", "0.0", color.clone()])
+        return pts
+    }
+    let i: u64 = 0u64
+    while i < samples.len() {
+        pts.push(["${i}", fmt_fixed_1(clamp_pct(samples[i])), color.clone()])
+        i = i + 1u64
+    }
+    pts
+}

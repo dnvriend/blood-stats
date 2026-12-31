@@ -1,0 +1,39 @@
+{
+  "api_version": "bloodstats.extension.v1",
+  "id": "blood-starter",
+  "name": "Blood Starter Extension",
+  "version": "0.1.0",
+  "author": "BloodStats",
+  "description": "Minimal pure-Blood 0.0.28 extension template implementing bloodstats.extension.v1",
+  "enabled": true,
+  "poll_interval_s": 30,
+  "command": "blood-starter-ext",
+  "args": [],
+  "action_command": "blood-starter-ext",
+  "action_args": [],
+  "popover_width": 400,
+  "popover_height": 360,
+  "widget_defaults": {
+    "kind": "dot",
+    "symbol": "bolt.fill",
+    "allow_style_override": true
+  },
+  "config_schema": [
+    {
+      "key": "widget_style",
+      "label": "Menu Bar Widget",
+      "field_type": "select",
+      "default_value": "dot",
+      "options": ["dot", "symbol", "dual_label"],
+      "description": "Menu-bar display style"
+    },
+    {
+      "key": "label",
+      "label": "Custom Label",
+      "field_type": "text",
+      "default_value": "READY",
+      "options": [],
+      "description": "Text label displayed in the menu bar"
+    }
+  ]
+}

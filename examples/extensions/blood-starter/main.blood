@@ -1,0 +1,94 @@
+namespace blood_starter_ext
+
+// Minimal pure-Blood 0.0.28 extension template for `bloodstats.extension.v1`.
+//
+// Build & install into a standalone package with `caps: [.Stdio, .Env]`:
+//   blood build blood_starter_ext.main --release --opt 2 --lto thin -o ~/.local/bin/blood-starter-ext
+//   cp manifest.json ~/.config/blood-stats/extensions/blood-starter.json
+
+@derive(std.Json)
+struct StarterCfg {
+    widget_style: str = "dot"
+    label: str = "READY"
+}
+
+@derive(std.Json)
+struct WidgetOut {
+    kind: str = "dot"
+    symbol: str = "bolt.fill"
+    title: str = ""
+    tooltip: str = ""
+    top_text: str = ""
+    bottom_text: str = ""
+    color: str = "#22C55E"
+}
+
+@derive(std.Json)
+struct CardOut {
+    title: str = ""
+    body: str = ""
+}
+
+@derive(std.Json)
+struct GuiOut {
+    title: str = ""
+    badge: str = ""
+    badge_color: str = "#22C55E"
+    cards: Vec<CardOut> = []
+}
+
+@derive(std.Json)
+struct PollOut {
+    api_version: str = "bloodstats.extension.v1"
+    ok: bool = true
+    error: str = ""
+    widget: WidgetOut = WidgetOut {}
+    gui: GuiOut = GuiOut {}
+}
+
+fn parse_starter_cfg(raw: str) -> StarterCfg {
+    if raw.trim().is_empty() {
+        return StarterCfg {}
+    }
+    try {
+        std.json.decode<StarterCfg>(raw)?
+    } catch {
+        std.json.Bad { .. } => StarterCfg {},
+    }
+}
+
+pub fn main() -> () needs { std.sys.Stdio, std.sys.Env } {
+    let raw_cfg = match std.sys.Env.var("BLOODSTATS_CONFIG_JSON") {
+        .Some(v) => v,
+        .None => "",
+    }
+    let cfg = parse_starter_cfg(raw_cfg)
+    let out = PollOut {
+        widget: WidgetOut {
+            kind: cfg.widget_style.clone(),
+            symbol: "bolt.fill",
+            title: cfg.label.clone(),
+            tooltip: "Blood Starter Extension — ${cfg.label}",
+            top_text: "EXT",
+            bottom_text: cfg.label.clone(),
+            color: "#22C55E",
+        },
+        gui: GuiOut {
+            title: "Blood Starter Extension",
+            badge: cfg.label.clone(),
+            badge_color: "#22C55E",
+            cards: [
+                CardOut {
+                    title: "Pure Blood 0.0.28",
+                    body: "Edit main.blood to collect your own metrics and emit bloodstats.extension.v1 JSON.",
+                },
+            ],
+        },
+    }
+    let line = "${std.json.encode(out)}\n"
+    try {
+        std.sys.Stdio.write_out(std.bytes.of_str(line))?
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+}

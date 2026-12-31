@@ -1,0 +1,372 @@
+namespace blood_stats_core
+
+// Pure configuration model, JSON codec, and formatting helpers for BloodStats.
+// Strictly `caps: []` — zero I/O, zero `unsafe`.
+
+pub const EXTENSION_API_VERSION: str = "bloodstats.extension.v1"
+
+pub const COLOR_CYAN: str = "#38BDF8"
+pub const COLOR_GREEN: str = "#22C55E"
+pub const COLOR_AMBER: str = "#F59E0B"
+pub const COLOR_RED: str = "#EF4444"
+pub const COLOR_PURPLE: str = "#A855F7"
+pub const COLOR_SLATE: str = "#64748B"
+
+/// Per-hardware-module configuration persisted in `~/.config/blood-stats/config.json`.
+@derive(std.Json, Eq)
+pub struct ModuleConfig {
+    pub id: str = ""
+    pub enabled: bool = true
+    pub widget_kind: str = "sparkline"
+    pub show_title: bool = true
+    pub show_in_bar: bool = true
+}
+
+/// World clock timezone entry (`offset_min` is east of UTC, e.g. -300 for UTC-5, +540 for UTC+9).
+@derive(std.Json, Eq)
+pub struct ClockZone {
+    pub label: str = "UTC"
+    pub offset_min: i64 = 0
+}
+
+/// Top-level user configuration persisted to `~/.config/blood-stats/config.json`.
+@derive(std.Json, Eq)
+pub struct BloodStatsConfig {
+    pub modules: Vec<ModuleConfig> = []
+    pub clock_zones: Vec<ClockZone> = []
+    pub poll_ms: i64 = 2000
+    pub launch_at_login: bool = false
+    pub alarm_sound: str = "Sosumi"
+    pub notify_banners: bool = true
+    pub alarm_popups: bool = true
+    pub cpu_warn_pct: i64 = 85
+    pub ram_warn_pct: i64 = 88
+    pub temp_warn_c: i64 = 85
+    pub battery_low_pct: i64 = 15
+    pub extensions_dir: str = ""
+    pub disabled_extensions: Vec<str> = []
+}
+
+/// Default built-in hardware modules (crisp out-of-the-box menu bar; disk & clock toggleable in Settings).
+pub fn default_modules() -> Vec<ModuleConfig> {
+    [
+        ModuleConfig { id: "cpu", enabled: true, widget_kind: "sparkline", show_title: true, show_in_bar: true },
+        ModuleConfig { id: "gpu", enabled: true, widget_kind: "sparkline", show_title: true, show_in_bar: true },
+        ModuleConfig { id: "ram", enabled: true, widget_kind: "donut", show_title: true, show_in_bar: true },
+        ModuleConfig { id: "net", enabled: true, widget_kind: "dual_label", show_title: false, show_in_bar: true },
+        ModuleConfig { id: "disk", enabled: false, widget_kind: "dual_label", show_title: false, show_in_bar: false },
+        ModuleConfig { id: "battery", enabled: true, widget_kind: "battery", show_title: true, show_in_bar: true },
+        ModuleConfig { id: "sensors", enabled: true, widget_kind: "symbol", show_title: true, show_in_bar: true },
+        ModuleConfig { id: "bluetooth", enabled: true, widget_kind: "symbol", show_title: true, show_in_bar: true },
+        ModuleConfig { id: "clock", enabled: false, widget_kind: "dual_label", show_title: false, show_in_bar: false },
+    ]
+}
+
+/// Default world clock zones shown when the Clock module is enabled.
+pub fn default_clock_zones() -> Vec<ClockZone> {
+    [
+        ClockZone { label: "UTC", offset_min: 0 },
+        ClockZone { label: "AMS", offset_min: 60 },
+        ClockZone { label: "NYC", offset_min: -300 },
+        ClockZone { label: "TYO", offset_min: 540 },
+    ]
+}
+
+/// Build the default BloodStats configuration.
+pub fn default_config() -> BloodStatsConfig {
+    BloodStatsConfig {
+        modules: default_modules(),
+        clock_zones: default_clock_zones(),
+    }
+}
+
+/// Normalize a menu-bar widget kind against the 9 BloodSwiftKit v0.15.0 widget kinds.
+pub fn normalize_widget_kind(raw: str, fallback: str) -> str {
+    let k = raw.trim().lower()
+    match k {
+        "sparkline"
+        | "dual_sparkline"
+        | "bars"
+        | "pie"
+        | "donut"
+        | "dual_label"
+        | "battery"
+        | "dot"
+        | "symbol" => k,
+        _ => fallback.clone(),
+    }
+}
+
+/// Map a widget kind name to a 0-based picker index for Settings UI.
+pub fn widget_kind_index(kind: str) -> i64 {
+    match kind.trim().lower() {
+        "sparkline" => 0,
+        "dual_sparkline" => 1,
+        "bars" => 2,
+        "pie" => 3,
+        "donut" => 4,
+        "dual_label" => 5,
+        "battery" => 6,
+        "dot" => 7,
+        "symbol" => 8,
+        _ => 0,
+    }
+}
+
+/// Map a 0-based picker index back to a widget kind name.
+pub fn widget_kind_name(idx: i64) -> str {
+    match idx {
+        1 => "dual_sparkline",
+        2 => "bars",
+        3 => "pie",
+        4 => "donut",
+        5 => "dual_label",
+        6 => "battery",
+        7 => "dot",
+        8 => "symbol",
+        _ => "sparkline",
+    }
+}
+
+/// Map a macOS system alarm sound name to a 0-based picker index.
+pub fn alarm_sound_index(name: str) -> i64 {
+    match name.trim() {
+        "Basso" => 1,
+        "Glass" => 2,
+        "Ping" => 3,
+        "Funk" => 4,
+        "Submarine" => 5,
+        "silent" => 6,
+        _ => 0,
+    }
+}
+
+/// Map a 0-based picker index back to a macOS system alarm sound name.
+pub fn alarm_sound_name(idx: i64) -> str {
+    match idx {
+        1 => "Basso",
+        2 => "Glass",
+        3 => "Ping",
+        4 => "Funk",
+        5 => "Submarine",
+        6 => "silent",
+        _ => "Sosumi",
+    }
+}
+
+/// Look up a hardware module configuration by ID, falling back to its default entry.
+pub fn find_module_config(cfg: BloodStatsConfig, module_id: str) -> ModuleConfig {
+    let want = module_id.trim().lower()
+    for m in cfg.modules {
+        if m.id.trim().lower() == want {
+            return m.clone()
+        }
+    }
+    for d in default_modules() {
+        if d.id == want {
+            return d.clone()
+        }
+    }
+    ModuleConfig { id: want }
+}
+
+/// True if `ext_id` is recorded in `cfg.disabled_extensions`.
+pub fn is_extension_disabled(cfg: BloodStatsConfig, ext_id: str) -> bool {
+    let want = ext_id.trim().lower()
+    for d in cfg.disabled_extensions {
+        if d.trim().lower() == want {
+            return true
+        }
+    }
+    false
+}
+
+/// Enable or disable an extension ID inside `cfg.disabled_extensions`.
+pub fn set_extension_enabled(mut cfg: BloodStatsConfig, ext_id: str, enabled: bool) {
+    let want = ext_id.trim().lower()
+    let kept: Vec<str> = []
+    for d in cfg.disabled_extensions {
+        if d.trim().lower() != want {
+            kept.push(d.clone())
+        }
+    }
+    if !enabled && !want.is_empty() {
+        kept.push(want)
+    }
+    cfg.disabled_extensions = kept
+}
+
+/// Decode persisted JSON config, normalizing missing defaults and safe bounds.
+pub fn parse_config_json(raw: str) -> BloodStatsConfig {
+    let body = extract_json_object(raw)
+    if body.is_empty() {
+        return default_config()
+    }
+    let cfg = try {
+        std.json.decode<BloodStatsConfig>(body)?
+    } catch {
+        std.json.Bad { .. } => return default_config(),
+    }
+    if cfg.modules.is_empty() {
+        cfg.modules = default_modules()
+    } else {
+        let normalized: Vec<ModuleConfig> = []
+        for m in cfg.modules {
+            let item = m.clone()
+            item.widget_kind = normalize_widget_kind(item.widget_kind, "sparkline")
+            normalized.push(item)
+        }
+        // Backfill any newly introduced default modules not present in older config files
+        for def in default_modules() {
+            let found = false
+            for ex in normalized {
+                if ex.id.trim().lower() == def.id {
+                    found = true
+                }
+            }
+            if !found {
+                normalized.push(def.clone())
+            }
+        }
+        cfg.modules = normalized
+    }
+    if cfg.clock_zones.is_empty() {
+        cfg.clock_zones = default_clock_zones()
+    }
+    if cfg.poll_ms < 500 {
+        cfg.poll_ms = 500
+    }
+    cfg
+}
+
+/// Encode `BloodStatsConfig` to pretty-printed JSON.
+pub fn encode_config_json(cfg: BloodStatsConfig) -> str {
+    std.json.encode_pretty(cfg)
+}
+
+// MARK: - Formatting & Parsing Utilities
+
+/// Clamp a percentage into `[0.0, 100.0]`.
+pub fn clamp_pct(v: f64) -> f64 {
+    if v < 0.0 {
+        0.0
+    } else if v > 100.0 {
+        100.0
+    } else {
+        v
+    }
+}
+
+/// Select semantic hex color for a usage/temperature metric against warn and critical thresholds.
+pub fn pct_color(v: f64, warn: f64, crit: f64) -> str {
+    if v >= crit {
+        COLOR_RED
+    } else if v >= warn {
+        COLOR_AMBER
+    } else {
+        COLOR_GREEN
+    }
+}
+
+/// Format a floating-point value with 1 decimal digit (rounded half-up).
+pub fn fmt_fixed_1(v: f64) -> str {
+    let neg = v < 0.0
+    let av = if neg { 0.0 - v } else { v }
+    let scaled = (av * 10.0 + 0.5).to_i64()
+    let whole = scaled / 10
+    let frac = scaled % 10
+    if neg { "-${whole}.${frac}" } else { "${whole}.${frac}" }
+}
+
+/// Format a byte throughput rate in human-readable units (e.g. `412 B/s`, `18.4 KB/s`, `4.2 MB/s`, `1.3 GB/s`).
+pub fn fmt_bytes_rate(bps: f64) -> str {
+    let v = if bps < 0.0 { 0.0 } else { bps }
+    if v >= 1073741824.0 {
+        "${fmt_fixed_1(v / 1073741824.0)} GB/s"
+    } else if v >= 1048576.0 {
+        "${fmt_fixed_1(v / 1048576.0)} MB/s"
+    } else if v >= 1024.0 {
+        "${fmt_fixed_1(v / 1024.0)} KB/s"
+    } else {
+        "${(v + 0.5).to_i64()} B/s"
+    }
+}
+
+/// Compact rate formatter for menu-bar dual labels (e.g. `0B`, `18K`, `4.2M`, `1.3G`).
+pub fn fmt_bytes_rate_short(bps: f64) -> str {
+    let v = if bps < 0.0 { 0.0 } else { bps }
+    if v >= 1073741824.0 {
+        "${fmt_fixed_1(v / 1073741824.0)}G"
+    } else if v >= 1048576.0 {
+        "${fmt_fixed_1(v / 1048576.0)}M"
+    } else if v >= 1024.0 {
+        let kb = v / 1024.0
+        if kb >= 100.0 { "${(kb + 0.5).to_i64()}K" } else { "${fmt_fixed_1(kb)}K" }
+    } else {
+        "${(v + 0.5).to_i64()}B"
+    }
+}
+
+/// Format gigabytes cleanly (`512 MB`, `14.2 GB`, `1.5 TB`).
+pub fn fmt_gb(gb: f64) -> str {
+    let v = if gb < 0.0 { 0.0 } else { gb }
+    if v >= 1024.0 {
+        "${fmt_fixed_1(v / 1024.0)} TB"
+    } else if v < 1.0 && v > 0.0 {
+        "${(v * 1024.0 + 0.5).to_i64()} MB"
+    } else {
+        "${fmt_fixed_1(v)} GB"
+    }
+}
+
+/// Format uptime seconds into a concise string (e.g. `3d 14h 22m`, `4h 12m`, `18m`, `45s`).
+pub fn fmt_uptime(secs: i64) -> str {
+    let s = if secs < 0 { 0 } else { secs }
+    let days = s / 86400
+    let rem_d = s % 86400
+    let hours = rem_d / 3600
+    let rem_h = rem_d % 3600
+    let mins = rem_h / 60
+    let rem_s = rem_h % 60
+    if days > 0 {
+        "${days}d ${hours}h ${mins}m"
+    } else if hours > 0 {
+        "${hours}h ${mins}m"
+    } else if mins > 0 {
+        "${mins}m"
+    } else {
+        "${rem_s}s"
+    }
+}
+
+/// UTF-8-safe byte truncation with `...` ellipsis.
+pub fn truncate_utf8(s: str, max_bytes: u64) -> str {
+    let bs = std.bytes.of_str(s)
+    if bs.len() <= max_bytes {
+        return s.clone()
+    }
+    let cut = if max_bytes > 3u64 { max_bytes - 3u64 } else { max_bytes }
+    while cut > 0u64 && (bs[cut] & 192u8) == 128u8 {
+        cut = cut - 1u64
+    }
+    let prefix = try { bs.slice(0u64, cut).to_str()? } catch { std.Malformed { .. } => return s.clone() }
+    "${prefix}..."
+}
+
+/// Extract the first JSON object (`{...}`) from raw CLI stdout, skipping any preamble lines.
+pub fn extract_json_object(raw: str) -> str {
+    let bs = std.bytes.of_str(raw)
+    let start: i64 = -1
+    let i: u64 = 0u64
+    while i < bs.len() {
+        if bs[i] == 123u8 {
+            start = i.to_i64()
+            break
+        }
+        i = i + 1u64
+    }
+    if start < 0 {
+        return raw.trim().clone()
+    }
+    try { bs.slice(start.to_u64(), bs.len()).to_str()? } catch { std.Malformed { .. } => raw.trim().clone() }
+}

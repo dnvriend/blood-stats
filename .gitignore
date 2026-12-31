@@ -1,0 +1,7 @@
+dist/
+build/
+target/
+.blood/
+*.log
+.DS_Store
+config.json

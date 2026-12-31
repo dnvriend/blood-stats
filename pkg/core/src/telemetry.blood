@@ -1,0 +1,226 @@
+namespace blood_stats_core
+
+// Native macOS hardware telemetry JSON decoder (matching BloodSwiftKit/Telemetry.swift)
+// and pure-Blood world clock formatters (`caps: []`, zero I/O).
+
+@derive(std.Json, Eq)
+pub struct TopProcess {
+    pub pid: i64 = 0
+    pub name: str = ""
+    pub cpu_pct: f64 = 0.0
+    pub mem_mb: f64 = 0.0
+}
+
+@derive(std.Json, Eq)
+pub struct DiskVolume {
+    pub name: str = ""
+    pub mount: str = ""
+    pub total_gb: f64 = 0.0
+    pub used_gb: f64 = 0.0
+    pub free_gb: f64 = 0.0
+    pub used_pct: f64 = 0.0
+    pub is_internal: bool = false
+}
+
+@derive(std.Json, Eq)
+pub struct BluetoothDevice {
+    pub name: str = ""
+    pub battery_pct: i64 = 0
+    pub transport: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct SensorReading {
+    pub key: str = ""
+    pub label: str = ""
+    pub value: f64 = 0.0
+    pub unit: str = ""
+}
+
+/// Complete snapshot decoded from `blood_swift_kit.sys_telemetry_json()`.
+@derive(std.Json, Eq)
+pub struct SystemTelemetry {
+    pub host_name: str = ""
+    pub os_version: str = ""
+    pub arch: str = ""
+    pub uptime_s: i64 = 0
+
+    // CPU
+    pub cpu_model: str = ""
+    pub cpu_logical_cores: i64 = 0
+    pub cpu_p_cores: i64 = 0
+    pub cpu_e_cores: i64 = 0
+    pub cpu_total_pct: f64 = 0.0
+    pub cpu_user_pct: f64 = 0.0
+    pub cpu_system_pct: f64 = 0.0
+    pub cpu_idle_pct: f64 = 100.0
+    pub cpu_per_core_pct: Vec<f64> = []
+    pub load_1: f64 = 0.0
+    pub load_5: f64 = 0.0
+    pub load_15: f64 = 0.0
+
+    // GPU
+    pub gpu_model: str = ""
+    pub gpu_util_pct: f64 = 0.0
+    pub gpu_renderer_pct: f64 = 0.0
+    pub gpu_tiler_pct: f64 = 0.0
+    pub gpu_mem_used_mb: f64 = 0.0
+    pub gpu_mem_alloc_mb: f64 = 0.0
+
+    // Memory
+    pub ram_total_gb: f64 = 0.0
+    pub ram_used_gb: f64 = 0.0
+    pub ram_active_gb: f64 = 0.0
+    pub ram_wired_gb: f64 = 0.0
+    pub ram_compressed_gb: f64 = 0.0
+    pub ram_cached_gb: f64 = 0.0
+    pub ram_free_gb: f64 = 0.0
+    pub ram_used_pct: f64 = 0.0
+    pub swap_used_gb: f64 = 0.0
+    pub swap_total_gb: f64 = 0.0
+    pub ram_pressure: str = "normal"
+
+    // Disk
+    pub disk_read_bps: f64 = 0.0
+    pub disk_write_bps: f64 = 0.0
+    pub disk_total_read_gb: f64 = 0.0
+    pub disk_total_write_gb: f64 = 0.0
+    pub volumes: Vec<DiskVolume> = []
+
+    // Network
+    pub net_iface: str = ""
+    pub net_local_ip: str = ""
+    pub net_rx_bps: f64 = 0.0
+    pub net_tx_bps: f64 = 0.0
+    pub net_session_rx_mb: f64 = 0.0
+    pub net_session_tx_mb: f64 = 0.0
+
+    // Battery
+    pub battery_present: bool = false
+    pub battery_pct: i64 = 0
+    pub battery_charging: bool = false
+    pub battery_ac: bool = true
+    pub battery_cycles: i64 = 0
+    pub battery_health_pct: i64 = 100
+    pub battery_watts: f64 = 0.0
+    pub battery_voltage_v: f64 = 0.0
+    pub battery_temp_c: f64 = 0.0
+    pub battery_time_min: i64 = 0
+    pub battery_adapter_watts: i64 = 0
+
+    // Sensors & Fans
+    pub thermal_state: str = "Nominal"
+    pub sensors: Vec<SensorReading> = []
+    pub fan_rpms: Vec<i64> = []
+
+    // Bluetooth HID Peripherals
+    pub bluetooth_devices: Vec<BluetoothDevice> = []
+
+    // Top Processes
+    pub top_cpu_procs: Vec<TopProcess> = []
+    pub top_mem_procs: Vec<TopProcess> = []
+}
+
+/// Decode `blood_swift_kit.sys_telemetry_json()` into a `SystemTelemetry` snapshot.
+pub fn parse_telemetry_json(raw: str) -> SystemTelemetry {
+    let body = extract_json_object(raw)
+    if body.is_empty() {
+        return SystemTelemetry {}
+    }
+    try {
+        std.json.decode<SystemTelemetry>(body)?
+    } catch {
+        std.json.Bad { .. } => SystemTelemetry {},
+    }
+}
+
+/// Return the highest temperature reading in °C across all thermal sensors (or battery temp fallback).
+pub fn max_temp_c(snap: SystemTelemetry) -> f64 {
+    let peak = 0.0
+    for s in snap.sensors {
+        let u = s.unit.trim()
+        if (u == "°C" || u == "C") && s.value > peak {
+            peak = s.value
+        }
+    }
+    if peak <= 0.0 && snap.battery_present && snap.battery_temp_c > 0.0 {
+        return snap.battery_temp_c
+    }
+    peak
+}
+
+/// Pick the primary mounted volume (prefers `/`, then first internal volume, then first volume).
+pub fn primary_volume(snap: SystemTelemetry) -> Option<DiskVolume> {
+    for v in snap.volumes {
+        if v.mount == "/" {
+            return .Some(v.clone())
+        }
+    }
+    for v in snap.volumes {
+        if v.is_internal {
+            return .Some(v.clone())
+        }
+    }
+    if !snap.volumes.is_empty() {
+        return .Some(snap.volumes[0].clone())
+    }
+    .None
+}
+
+// MARK: - Pure-Blood World Clock Formatter
+
+fn safe_datetime_at_offset(epoch_secs: i64, offset_min: i64) -> std.time.DateTime {
+    let clamped_s = if epoch_secs < -9000000000i64 {
+        -9000000000i64
+    } else if epoch_secs > 9000000000i64 {
+        9000000000i64
+    } else {
+        epoch_secs
+    }
+    let clamped_off = if offset_min < -1440 {
+        -1440
+    } else if offset_min > 1440 {
+        1440
+    } else {
+        offset_min
+    }
+    let ts = std.time.Timestamp { ns: clamped_s * 1000000000i64 }
+    std.time.at_offset(ts, clamped_off * 60i64)
+}
+
+/// Format a Unix timestamp + UTC offset (minutes) as `HH:MM` in pure Blood.
+pub fn format_world_clock(epoch_secs: i64, offset_min: i64) -> str {
+    let dt = safe_datetime_at_offset(epoch_secs, offset_min)
+    let full = std.time.format_time(dt.time)
+    if full.len() >= 5u64 {
+        return full[0..5].clone()
+    }
+    full
+}
+
+/// Format a Unix timestamp + UTC offset (minutes) as `YYYY-MM-DD HH:MM` in pure Blood.
+pub fn format_world_datetime(epoch_secs: i64, offset_min: i64) -> str {
+    let dt = safe_datetime_at_offset(epoch_secs, offset_min)
+    let d = std.time.format_date(dt.date)
+    let t = std.time.format_time(dt.time)
+    let hhmm = if t.len() >= 5u64 { t[0..5].clone() } else { t }
+    "${d} ${hhmm}"
+}
+
+/// Format a timezone offset in minutes as `UTC`, `UTC+1`, `UTC-5`, or `UTC+5:30`.
+pub fn format_utc_offset(offset_min: i64) -> str {
+    if offset_min == 0 {
+        return "UTC"
+    }
+    let neg = offset_min < 0
+    let abs_m = if neg { 0 - offset_min } else { offset_min }
+    let h = abs_m / 60
+    let m = abs_m % 60
+    let sign = if neg { "-" } else { "+" }
+    if m == 0 {
+        "UTC${sign}${h}"
+    } else {
+        let mpad = if m < 10 { "0${m}" } else { "${m}" }
+        "UTC${sign}${h}:${mpad}"
+    }
+}
