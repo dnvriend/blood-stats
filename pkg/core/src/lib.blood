@@ -982,6 +982,74 @@ pub fn truncate_utf8(s: str, max_bytes: u64) -> str {
     "${prefix}..."
 }
 
+/// Map a hardware alert fingerprint (`"hw|cpu_high"`, `"hw|temp_high"`, `"hw|bluetooth_low|..."`) back to its module ID.
+pub fn hw_alert_module_id(fingerprint: str) -> str {
+    let fp = fingerprint.trim().lower()
+    if !fp.starts_with("hw|") {
+        return ""
+    }
+    if fp.starts_with("hw|cpu") { return "cpu" }
+    if fp.starts_with("hw|gpu") { return "gpu" }
+    if fp.starts_with("hw|ram") { return "ram" }
+    if fp.starts_with("hw|disk") { return "disk" }
+    if fp.starts_with("hw|temp") || fp.starts_with("hw|sensors") { return "sensors" }
+    if fp.starts_with("hw|battery") { return "battery" }
+    if fp.starts_with("hw|bluetooth") { return "bluetooth" }
+    if fp.starts_with("hw|net") { return "net" }
+    ""
+}
+
+/// Disable alarms (`alarm_enabled = false`, `alarm_popup = false`) for a specific hardware module.
+pub fn disable_hw_module_alarm(mut cfg: BloodStatsConfig, mod_id: str) -> bool {
+    let want = mod_id.trim().lower()
+    if want.is_empty() {
+        return false
+    }
+    if cfg.modules.is_empty() {
+        cfg.modules = default_modules()
+    }
+    let i: u64 = 0u64
+    while i < cfg.modules.len() {
+        if cfg.modules[i].id.trim().lower() == want {
+            cfg.modules[i].alarm_enabled = false
+            cfg.modules[i].alarm_popup = false
+            return true
+        }
+        i = i + 1u64
+    }
+    false
+}
+
+priv fn ext_key_present(entries: Vec<ExtConfigEntry>, schema: Vec<ExtConfigField>, key: str) -> bool {
+    for f in schema {
+        if f.key == key { return true }
+    }
+    for e in entries {
+        if e.key == key { return true }
+    }
+    false
+}
+
+/// Disable alarm emission and floating popups in an extension's saved config entries.
+pub fn disable_ext_alarm_entries(mut entries: Vec<ExtConfigEntry>, schema: Vec<ExtConfigField>) {
+    let has_emit_p1 = ext_key_present(entries, schema, "emit_p1_alerts")
+    let has_alarms_en = ext_key_present(entries, schema, "alarms_enabled")
+    let has_popup = ext_key_present(entries, schema, "alarm_popup")
+    let has_popups = ext_key_present(entries, schema, "alarm_popups")
+    if has_emit_p1 || !has_alarms_en {
+        ext_config_set(mut entries, "emit_p1_alerts", "false")
+    }
+    if has_alarms_en || !has_emit_p1 {
+        ext_config_set(mut entries, "alarms_enabled", "false")
+    }
+    if has_popups || has_emit_p1 {
+        ext_config_set(mut entries, "alarm_popups", "false")
+    }
+    if has_popup || has_alarms_en {
+        ext_config_set(mut entries, "alarm_popup", "false")
+    }
+}
+
 /// Extract the first JSON object (`{...}`) from raw CLI stdout, skipping any preamble lines.
 pub fn extract_json_object(raw: str) -> str {
     let bs = std.bytes.of_str(raw)

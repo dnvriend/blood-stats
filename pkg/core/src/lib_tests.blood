@@ -1662,4 +1662,24 @@ test "v0.5.0 built-in plugins enforce alarms_enabled, alarm_categories, threshol
     let sm_off_cfg = merge_ext_config(sm_m.config_schema, "{\"alarms_enabled\":false}")
     let (sm_off, _) = build_smtp_email_extension_output(SmtpProbeResult { connected: false }, bad_dns, imap_5, 2, sm_off_cfg)
     assert sm_off.alerts.is_empty()
+
+    // 5. Popup "Disable Alarm" button helpers for both hardware metrics & extensions
+    assert hw_alert_module_id("hw|cpu_high") == "cpu"
+    assert hw_alert_module_id("hw|temp_high") == "sensors"
+    assert hw_alert_module_id("hw|bluetooth_low|AirPods") == "bluetooth"
+    assert hw_alert_module_id("plasma|failed_jobs|3") == ""
+
+    let dis_cfg = default_config()
+    assert disable_hw_module_alarm(mut dis_cfg, "sensors")
+    let dis_sen = find_module_config(dis_cfg, "sensors")
+    assert !dis_sen.alarm_enabled && !dis_sen.alarm_popup
+    assert find_module_config(dis_cfg, "cpu").alarm_enabled
+
+    let ext_entries: Vec<ExtConfigEntry> = [
+        ExtConfigEntry { key: "emit_p1_alerts", value: "true" },
+        ExtConfigEntry { key: "alarm_popups", value: "true" },
+    ]
+    disable_ext_alarm_entries(mut ext_entries, [])
+    assert ext_config_get(ext_entries, "emit_p1_alerts", "true") == "false"
+    assert ext_config_get(ext_entries, "alarm_popups", "true") == "false"
 }
