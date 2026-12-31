@@ -1,0 +1,574 @@
+namespace blood_stats_core
+
+// Built-in `cloudlens` Stats Extension (`bloodstats.extension.v1`) for multicloud Well-Architected
+// posture evaluation (`cloudlens-engine eval` `metrics.json`).
+// Strictly `caps: []` — zero I/O, zero `unsafe`, 100% public MIT.
+
+/// Single Well-Architected pillar summary extracted from CloudLens `metrics.json`.
+@derive(std.Json, Eq)
+pub struct CloudLensPillarScore {
+    pub name: str = ""
+    pub score: f64 = 0.0
+    pub grade: str = "-"
+    pub status: str = ""
+    pub findings_count: i64 = 0
+}
+
+/// Decoded summary of a `cloudlens-engine eval` `metrics.json` report.
+@derive(std.Json, Eq)
+pub struct CloudLensMetricsSummary {
+    pub available: bool = false
+    pub account_name: str = ""
+    pub score: f64 = 0.0
+    pub grade: str = "-"
+    pub status: str = ""
+    pub weakest_pillar: str = "-"
+    pub critical_findings: i64 = 0
+    pub high_findings: i64 = 0
+    pub medium_findings: i64 = 0
+    pub low_findings: i64 = 0
+    pub monthly_spend: f64 = 0.0
+    pub monthly_savings: f64 = 0.0
+    pub currency: str = "EUR"
+    pub completeness_pct: f64 = 0.0
+    pub generated_at: str = ""
+    pub pillars: Vec<CloudLensPillarScore> = []
+    pub error_msg: str = ""
+}
+
+@derive(std.Json, Copy)
+struct ClFindingsDto {
+    critical: i64 = 0
+    high: i64 = 0
+    medium: i64 = 0
+    low: i64 = 0
+}
+
+@derive(std.Json, Copy)
+struct ClSavingsDto {
+    monthly_spend: f64 = 0.0
+    total_monthly_savings: f64 = 0.0
+    actual_monthly_savings: f64 = 0.0
+}
+
+@derive(std.Json, Copy)
+struct ClCoverageDto {
+    completeness_pct: f64 = 0.0
+}
+
+@derive(std.Json)
+struct ClOverallDto {
+    status: str = ""
+    score: f64 = 0.0
+    grade: str = "-"
+    weakest_pillar: Option<str> = .None
+    finding_counts: ClFindingsDto = ClFindingsDto {}
+    savings_summary: ClSavingsDto = ClSavingsDto {}
+    coverage_summary: ClCoverageDto = ClCoverageDto {}
+}
+
+@derive(std.Json)
+struct ClAccountDto {
+    account_name: str = ""
+    monthly_spend: f64 = 0.0
+    monthly_savings: f64 = 0.0
+    completeness_pct: f64 = 0.0
+}
+
+@derive(std.Json)
+struct ClMetricsDto {
+    generated_at: str = ""
+    display_currency: str = "EUR"
+    account_name: str = ""
+    overall: ClOverallDto = ClOverallDto {}
+    account_summaries: Vec<ClAccountDto> = []
+}
+
+/// Built-in manifest for the `cloudlens` Stats Extension (`bloodstats.extension.v1`).
+pub fn cloudlens_builtin_manifest() -> ExtManifest {
+    ExtManifest {
+        api_version: EXTENSION_API_VERSION,
+        id: "cloudlens",
+        name: "CloudLens Stats",
+        version: "0.2.0",
+        author: "BloodStats",
+        description: "Well-Architected cloud posture score, pillars, findings & savings via cloudlens-engine",
+        enabled: true,
+        poll_interval_s: 300,
+        command: "cloudlens-engine",
+        args: [],
+        action_command: "cloudlens-engine",
+        action_args: [],
+        popover_width: 480,
+        popover_height: 600,
+        widget_defaults: ExtWidgetDefaults {
+            kind: "donut",
+            symbol: "cloud.fill",
+            allow_style_override: true,
+        },
+        config_schema: [
+            ExtConfigField {
+                key: "aws_profile",
+                label: "AWS Profile",
+                field_type: "text",
+                default_value: "default",
+                options: [],
+                description: "AWS CLI profile used when running cloud snapshot collection",
+            },
+            ExtConfigField {
+                key: "region",
+                label: "Region",
+                field_type: "text",
+                default_value: "eu-central-1",
+                options: [],
+                description: "Primary cloud region evaluated by CloudLens",
+            },
+            ExtConfigField {
+                key: "spec_path",
+                label: "Spec Bundle Path",
+                field_type: "text",
+                default_value: "",
+                options: [],
+                description: "Optional spec-bundle.json path (auto-discovers ~/.config/cloudlens/spec-bundle.json when blank)",
+            },
+            ExtConfigField {
+                key: "eval_profile",
+                label: "Evaluation Profile",
+                field_type: "text",
+                default_value: "default",
+                options: [],
+                description: "Well-Architected policy profile passed to cloudlens-engine eval",
+            },
+            ExtConfigField {
+                key: "skip_cost",
+                label: "Skip Cost Explorer",
+                field_type: "bool",
+                default_value: "false",
+                options: [],
+                description: "Skip billing & savings collection during scrape runs",
+            },
+            ExtConfigField {
+                key: "auto_scrape",
+                label: "Auto Scrape on Poll",
+                field_type: "bool",
+                default_value: "false",
+                options: [],
+                description: "Automatically run collector + eval on each poll interval instead of cached metrics",
+            },
+            ExtConfigField {
+                key: "widget_style",
+                label: "Menu Bar Widget",
+                field_type: "select",
+                default_value: "donut",
+                options: ["donut", "pie", "tachometer", "dual_label", "dot"],
+                description: "How CloudLens Stats appears in the macOS menu bar",
+            },
+        ],
+        builtin: true,
+    }
+}
+
+// MARK: - Dynamic Pillar Extraction (supports both JSON Array & JSON Object shapes)
+
+fn json_obj_get(val: std.json.Value, key: str) -> Option<std.json.Value> {
+    match val {
+        .Object { keys, values } => {
+            let i: u64 = 0u64
+            while i < keys.len() && i < values.len() {
+                if keys[i] == key {
+                    return .Some(values[i].clone())
+                }
+                i = i + 1u64
+            }
+            .None
+        }
+        _ => .None,
+    }
+}
+
+fn json_as_str(val: std.json.Value, fallback: str) -> str {
+    match val {
+        .Str { value } => value.clone(),
+        _ => fallback.clone(),
+    }
+}
+
+fn json_as_f64(val: std.json.Value, fallback: f64) -> f64 {
+    match val {
+        .Number { value } => try {
+            std.num.parse_f64(value.text)?
+        } catch {
+            std.Malformed { .. } => fallback,
+        },
+        _ => fallback,
+    }
+}
+
+fn json_as_i64(val: std.json.Value, fallback: i64) -> i64 {
+    match val {
+        .Number { value } => try {
+            std.text.parse_i64(value.text)?
+        } catch {
+            std.Malformed { .. } => json_as_f64(val, fallback.to_f64()).to_i64(),
+            std.Overflow { .. } => fallback,
+        },
+        _ => fallback,
+    }
+}
+
+fn json_finding_total(obj: std.json.Value) -> i64 {
+    match json_obj_get(obj, "findings_count") {
+        .Some(v) => return json_as_i64(v, 0),
+        .None => {}
+    }
+    match json_obj_get(obj, "finding_counts") {
+        .Some(fc) => {
+            let c = match json_obj_get(fc, "critical") { .Some(v) => json_as_i64(v, 0), .None => 0 }
+            let h = match json_obj_get(fc, "high") { .Some(v) => json_as_i64(v, 0), .None => 0 }
+            let m = match json_obj_get(fc, "medium") { .Some(v) => json_as_i64(v, 0), .None => 0 }
+            let l = match json_obj_get(fc, "low") { .Some(v) => json_as_i64(v, 0), .None => 0 }
+            return c + h + m + l
+        }
+        .None => {}
+    }
+    match json_obj_get(obj, "findings") {
+        .Some(v) => match v {
+            .List { items } => items.len().to_i64(),
+            _ => json_as_i64(v, 0),
+        }
+        .None => 0,
+    }
+}
+
+fn decode_pillar_entry(default_name: str, obj: std.json.Value) -> CloudLensPillarScore {
+    let name = match json_obj_get(obj, "name") {
+        .Some(v) => json_as_str(v, default_name),
+        .None => match json_obj_get(obj, "pillar") {
+            .Some(v) => json_as_str(v, default_name),
+            .None => match json_obj_get(obj, "id") {
+                .Some(v) => json_as_str(v, default_name),
+                .None => default_name.clone(),
+            },
+        },
+    }
+    let score = match json_obj_get(obj, "score") { .Some(v) => json_as_f64(v, 0.0), .None => 0.0 }
+    let grade = match json_obj_get(obj, "grade") { .Some(v) => json_as_str(v, "-"), .None => "-" }
+    let status = match json_obj_get(obj, "status") { .Some(v) => json_as_str(v, ""), .None => "" }
+    CloudLensPillarScore {
+        name: name,
+        score: score,
+        grade: grade,
+        status: status,
+        findings_count: json_finding_total(obj),
+    }
+}
+
+fn decode_pillars_node(node: std.json.Value) -> Vec<CloudLensPillarScore> {
+    let out: Vec<CloudLensPillarScore> = []
+    match node {
+        .List { items } => {
+            let i: u64 = 0u64
+            while i < items.len() {
+                let p = decode_pillar_entry("", items[i])
+                if !p.name.trim().is_empty() {
+                    out.push(p)
+                }
+                i = i + 1u64
+            }
+        }
+        .Object { keys, values } => {
+            let i: u64 = 0u64
+            while i < keys.len() && i < values.len() {
+                match values[i] {
+                    .Object { .. } => out.push(decode_pillar_entry(keys[i], values[i])),
+                    .Number { .. } => out.push(CloudLensPillarScore {
+                        name: keys[i].clone(),
+                        score: json_as_f64(values[i], 0.0),
+                    }),
+                    _ => {}
+                }
+                i = i + 1u64
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn extract_cloudlens_pillars(body: str) -> Vec<CloudLensPillarScore> {
+    let doc = try {
+        std.json.Doc.parse(body)?
+    } catch {
+        std.json.Bad { .. } => return [],
+    }
+    let root = doc.to_value()
+    match json_obj_get(root, "pillars") {
+        .Some(p) => {
+            let res = decode_pillars_node(p)
+            if !res.is_empty() { return res }
+        }
+        .None => {}
+    }
+    match json_obj_get(root, "overall") {
+        .Some(ov) => {
+            match json_obj_get(ov, "pillars") {
+                .Some(p) => {
+                    let res = decode_pillars_node(p)
+                    if !res.is_empty() { return res }
+                }
+                .None => {}
+            }
+            match json_obj_get(ov, "pillar_scores") {
+                .Some(p) => return decode_pillars_node(p),
+                .None => {}
+            }
+        }
+        .None => {}
+    }
+    []
+}
+
+/// Decode `cloudlens-engine eval` `metrics.json` into a pure `CloudLensMetricsSummary`.
+pub fn parse_cloudlens_metrics(raw: str) -> CloudLensMetricsSummary {
+    let body = extract_json_object(raw)
+    if body.is_empty() {
+        return CloudLensMetricsSummary { available: false, error_msg: "Empty CloudLens metrics JSON" }
+    }
+    let dto = try {
+        std.json.decode<ClMetricsDto>(body)?
+    } catch {
+        std.json.Bad { .. } => return CloudLensMetricsSummary { available: false, error_msg: "Invalid CloudLens metrics JSON" },
+    }
+    let acct = if !dto.account_summaries.is_empty() && !dto.account_summaries[0].account_name.is_empty() {
+        dto.account_summaries[0].account_name.clone()
+    } else if !dto.account_name.is_empty() {
+        dto.account_name.clone()
+    } else {
+        "Cloud Account"
+    }
+    let spend = if !dto.account_summaries.is_empty() && dto.account_summaries[0].monthly_spend > 0.0 {
+        dto.account_summaries[0].monthly_spend
+    } else {
+        dto.overall.savings_summary.monthly_spend
+    }
+    let sav = if dto.overall.savings_summary.total_monthly_savings > 0.0 {
+        dto.overall.savings_summary.total_monthly_savings
+    } else if dto.overall.savings_summary.actual_monthly_savings > 0.0 {
+        dto.overall.savings_summary.actual_monthly_savings
+    } else if !dto.account_summaries.is_empty() {
+        dto.account_summaries[0].monthly_savings
+    } else {
+        0.0
+    }
+    let comp = if dto.overall.coverage_summary.completeness_pct > 0.0 {
+        dto.overall.coverage_summary.completeness_pct
+    } else if !dto.account_summaries.is_empty() {
+        dto.account_summaries[0].completeness_pct
+    } else {
+        0.0
+    }
+    let weak = match dto.overall.weakest_pillar {
+        .Some(w) => if w.trim().is_empty() { "-" } else { w },
+        .None => "-",
+    }
+    CloudLensMetricsSummary {
+        available: true,
+        account_name: acct,
+        score: dto.overall.score,
+        grade: if dto.overall.grade.trim().is_empty() { "-" } else { dto.overall.grade.trim().clone() },
+        status: if dto.overall.status.trim().is_empty() { "N/A" } else { dto.overall.status.trim().clone() },
+        weakest_pillar: weak,
+        critical_findings: dto.overall.finding_counts.critical,
+        high_findings: dto.overall.finding_counts.high,
+        medium_findings: dto.overall.finding_counts.medium,
+        low_findings: dto.overall.finding_counts.low,
+        monthly_spend: spend,
+        monthly_savings: sav,
+        currency: if dto.display_currency.trim().is_empty() { "EUR" } else { dto.display_currency.trim().clone() },
+        completeness_pct: comp,
+        generated_at: dto.generated_at.clone(),
+        pillars: extract_cloudlens_pillars(body),
+        error_msg: "",
+    }
+}
+
+fn cloudlens_actions() -> Vec<ExtActionSpec> {
+    [
+        ExtActionSpec { id: "scrape", label: "Run Scrape + Eval" },
+        ExtActionSpec { id: "refresh", label: "Reload Cache" },
+    ]
+}
+
+fn cloudlens_offline_output(reason: str) -> ExtPollOutput {
+    ExtPollOutput {
+        api_version: EXTENSION_API_VERSION,
+        ok: false,
+        error: reason.clone(),
+        widget: ExtWidgetSpec {
+            kind: "dot",
+            symbol: "cloud.fill",
+            title: "CL · Off",
+            tooltip: "CloudLens Stats — ${reason}",
+            top_text: "CL",
+            bottom_text: "OFF",
+            color: COLOR_SLATE,
+        },
+        gui: ExtGuiSpec {
+            title: "CloudLens Stats",
+            badge: "NO METRICS",
+            badge_color: COLOR_SLATE,
+            cards: [
+                ExtCardSpec {
+                    title: "CloudLens Cache Unavailable",
+                    body: "${reason}\nClick 'Run Scrape + Eval' or verify your AWS profile and spec bundle.",
+                },
+            ],
+            actions: cloudlens_actions(),
+        },
+    }
+}
+
+fn cloudlens_status_color(s: CloudLensMetricsSummary) -> str {
+    let st = s.status.upper()
+    if st == "RED" || st == "CRITICAL" || s.critical_findings > 0 || s.score < 50.0 {
+        COLOR_RED
+    } else if st == "AMBER" || st == "YELLOW" || st == "WARN" || s.high_findings > 0 || s.score < 75.0 {
+        COLOR_AMBER
+    } else {
+        COLOR_GREEN
+    }
+}
+
+fn build_cloudlens_slices(s: CloudLensMetricsSummary, score_col: str) -> Vec<ExtPieSlice> {
+    let total_f = s.critical_findings + s.high_findings + s.medium_findings + s.low_findings
+    if total_f > 0 {
+        return [
+            ExtPieSlice { label: "Critical", value: s.critical_findings.to_f64(), color: COLOR_RED },
+            ExtPieSlice { label: "High", value: s.high_findings.to_f64(), color: COLOR_AMBER },
+            ExtPieSlice { label: "Medium", value: s.medium_findings.to_f64(), color: COLOR_CYAN },
+            ExtPieSlice { label: "Low", value: s.low_findings.to_f64(), color: COLOR_SLATE },
+        ]
+    }
+    let sc = clamp_pct(s.score)
+    [
+        ExtPieSlice { label: "Score", value: sc, color: score_col.clone() },
+        ExtPieSlice { label: "Headroom", value: clamp_pct(100.0 - sc), color: COLOR_SLATE },
+    ]
+}
+
+fn build_cloudlens_table(s: CloudLensMetricsSummary) -> ExtTableSpec {
+    if !s.pillars.is_empty() {
+        let rows: Vec<Vec<str>> = []
+        for p in s.pillars {
+            let st = if p.status.is_empty() { "-" } else { p.status.clone() }
+            rows.push([
+                truncate_utf8(p.name, 26u64),
+                "${fmt_fixed_1(p.score)}",
+                p.grade.clone(),
+                st,
+                "${p.findings_count}",
+            ])
+        }
+        return ExtTableSpec {
+            title: "Well-Architected Pillars",
+            columns: ["Pillar", "Score", "Grade", "Status", "Findings"],
+            rows: rows,
+        }
+    }
+    ExtTableSpec {
+        title: "Findings Breakdown",
+        columns: ["Severity", "Count"],
+        rows: [
+            ["Critical", "${s.critical_findings}"],
+            ["High", "${s.high_findings}"],
+            ["Medium", "${s.medium_findings}"],
+            ["Low", "${s.low_findings}"],
+        ],
+    }
+}
+
+/// Transform `cloudlens-engine eval` `metrics.json` into a full `bloodstats.extension.v1` output.
+pub fn build_cloudlens_extension_output(
+    metrics_json: str,
+    err_msg: str,
+    cfg_entries: Vec<ExtConfigEntry>
+) -> ExtPollOutput {
+    if metrics_json.trim().is_empty() {
+        let msg = if err_msg.trim().is_empty() { "No CloudLens metrics.json available" } else { err_msg.trim().clone() }
+        return cloudlens_offline_output(msg)
+    }
+    let summary = parse_cloudlens_metrics(metrics_json)
+    if !summary.available {
+        let msg = if !err_msg.trim().is_empty() { err_msg.trim().clone() } else { summary.error_msg.clone() }
+        return cloudlens_offline_output(msg)
+    }
+
+    let style = normalize_widget_kind(ext_config_get(cfg_entries, "widget_style", "donut"), "donut")
+    let aws_prof = ext_config_get(cfg_entries, "aws_profile", "default")
+    let rgn = ext_config_get(cfg_entries, "region", "eu-central-1")
+    let eval_prof = ext_config_get(cfg_entries, "eval_profile", "default")
+    let score_pct = clamp_pct(summary.score)
+    let score_i = (score_pct + 0.5).to_i64()
+    let cov_i = (clamp_pct(summary.completeness_pct) + 0.5).to_i64()
+    let col = cloudlens_status_color(summary)
+    let slices = build_cloudlens_slices(summary, col)
+
+    let chart_pts: Vec<Vec<str>> = []
+    for sl in slices {
+        chart_pts.push([sl.label.clone(), "${sl.value.to_i64()}", sl.color.clone()])
+    }
+
+    let gen_line = if summary.generated_at.is_empty() { "" } else { "\nEvaluated: ${summary.generated_at}" }
+    let summary_body = "Account: ${summary.account_name} (${aws_prof} · ${rgn} · profile=${eval_prof})\nGrade: ${summary.grade} · Score: ${fmt_fixed_1(summary.score)}/100 · Status: ${summary.status}\nSpend: ${fmt_fixed_1(summary.monthly_spend)} ${summary.currency}/mo · Potential Savings: ${fmt_fixed_1(summary.monthly_savings)} ${summary.currency}/mo\nCoverage: ${fmt_fixed_1(summary.completeness_pct)}% · Weakest Pillar: ${summary.weakest_pillar}\nFindings: ${summary.critical_findings} Critical · ${summary.high_findings} High · ${summary.medium_findings} Medium · ${summary.low_findings} Low${gen_line}"
+
+    let alerts: Vec<ExtAlertItem> = []
+    if summary.critical_findings > 0 {
+        alerts.push(ExtAlertItem {
+            priority: 1,
+            fingerprint: "cloudlens|${summary.account_name}|critical",
+            title: "CloudLens Critical Findings (${summary.critical_findings})",
+            subtitle: "${summary.account_name} · Grade ${summary.grade}",
+            body: "Score ${fmt_fixed_1(summary.score)}/100 with ${summary.critical_findings} critical and ${summary.high_findings} high findings (weakest: ${summary.weakest_pillar}).",
+            sound: "Sosumi",
+            popup: false,
+        })
+    }
+
+    ExtPollOutput {
+        api_version: EXTENSION_API_VERSION,
+        ok: true,
+        error: "",
+        widget: ExtWidgetSpec {
+            kind: style,
+            symbol: "cloud.fill",
+            title: "${summary.grade} · ${score_i}%",
+            tooltip: "CloudLens (${summary.account_name}) — Grade ${summary.grade} (${fmt_fixed_1(summary.score)}/100, ${summary.status}) · ${summary.critical_findings}C/${summary.high_findings}H/${summary.medium_findings}M/${summary.low_findings}L",
+            top_text: "CL ${summary.grade}",
+            bottom_text: "${score_i}%",
+            color: col.clone(),
+            color2: COLOR_CYAN,
+            values: [score_pct],
+            pie_slices: slices,
+        },
+        gui: ExtGuiSpec {
+            title: "CloudLens Stats",
+            badge: "GRADE ${summary.grade} · ${fmt_fixed_1(summary.score)}/100 · ${summary.status.upper()}",
+            badge_color: col,
+            cards: [
+                ExtCardSpec { title: "Well-Architected Summary", body: summary_body },
+            ],
+            gauges: [
+                ExtGaugeSpec { label: "Score %", value: score_i, text: "${fmt_fixed_1(summary.score)}/100 (${summary.grade})" },
+                ExtGaugeSpec { label: "Coverage %", value: cov_i, text: "${fmt_fixed_1(summary.completeness_pct)}%" },
+            ],
+            chart: ExtChartSpec {
+                title: "Findings & Posture Breakdown",
+                style: "donut",
+                points: chart_pts,
+            },
+            table: build_cloudlens_table(summary),
+            actions: cloudlens_actions(),
+        },
+        alerts: alerts,
+    }
+}

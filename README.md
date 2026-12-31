@@ -1,33 +1,39 @@
 # BloodStats
 
-Open-source (**MIT**) native macOS menu-bar hardware monitor and extensible telemetry suite built **100% in pure [Blood](https://github.com/anomalyco/blood) `0.0.28`** using [Visual Blood](https://github.com/dnvriend/visual-blood) and [BloodSwiftKit `v0.15.0`](https://github.com/dnvriend/blood-swift-kit).
+Open-source (**MIT**) native macOS menu-bar hardware monitor and extensible telemetry suite built **100% in pure [Blood](https://github.com/anomalyco/blood) `0.0.28`** using [Visual Blood](https://github.com/dnvriend/visual-blood) and [BloodSwiftKit `v0.16.0`](https://github.com/dnvriend/blood-swift-kit).
 
-Inspired by the MIT-licensed [`exelban/stats`](https://github.com/exelban/stats), BloodStats combines zero-subprocess native macOS hardware monitoring with an open, language-agnostic **`bloodstats.extension.v1`** plugin ecosystem — driving **N independent macOS top-right `NSStatusItem` Retina widgets + rich SwiftUI popovers** from one tiny native arm64 `.app` bundle.
+Inspired by the MIT-licensed [`exelban/stats`](https://github.com/exelban/stats), BloodStats combines zero-subprocess native macOS & Apple Silicon hardware telemetry with an open, language-agnostic **`bloodstats.extension.v1`** plugin ecosystem — driving either **N independent top-right `NSStatusItem` Retina widgets** or a **single unified Combined Mode pill**, each with rich declarative SwiftUI `NSPopover` dashboards, from one tiny signed native arm64 `.app` bundle.
 
 ---
 
-## Highlights
+## Highlights (v0.2.0)
 
 - **100% Pure Blood `0.0.28`**: zero Swift/Obj-C files in the repository, zero `unsafe`, zero Homebrew dylibs, strictly `caps: []` domain core (`pkg/core`).
-- **Multi-Slot Native macOS Menu Bar**: every enabled hardware module and extension renders its own independent top-right `NSStatusItem` with 9 Retina widget styles (`sparkline`, `dual_sparkline`, `bars`, `pie`, `donut`, `dual_label`, `battery`, `dot`, `symbol`) and bespoke declarative SwiftUI `NSPopover` dashboards.
-- **9 Built-in Hardware Modules** (sampled natively via BloodSwiftKit FFI with zero subprocesses):
-  1. **CPU** — total/user/system/idle utilization, per-core bars or 30-sample sparkline, P/E core counts, load averages, and top CPU processes.
-  2. **GPU** — Apple Silicon / integrated GPU device, renderer, and tiler utilization, in-use/allocated memory, and rolling sparkline history.
+- **Combined Mode & Multi-Layer Widget Stacking**:
+  - Toggle **Combined Menu Bar Mode** to merge all enabled hardware modules and extensions into one compact multi-layer Retina pill, or run each module in its own reorderable `NSStatusItem` slot (`↑ Move Left` / `↓ Move Right`).
+  - Stack a **Primary Widget + Secondary Widget** side-by-side inside any module's menu-bar item (e.g. CPU `sparkline` + `bars`, Network `network_arrows` + `dual_label`).
+  - **11 Native Retina Widget Styles**: `sparkline`, `dual_sparkline`, `bars`, `pie`, `donut`, `dual_label`, `battery`, `dot`, `symbol`, `tachometer`, and `network_arrows`.
+- **9 Deep Apple Silicon & macOS Hardware Modules** (zero subprocesses via BloodSwiftKit v0.16.0 FFI):
+  1. **CPU** — total/user/system/idle utilization, per-core bars or 30-sample sparkline, P/E core counts & frequencies (MHz), IOHID die temperature (°C), IOReport CPU wattage, load averages, and top CPU processes.
+  2. **GPU** — Apple Silicon / integrated GPU device, renderer, and tiler utilization, in-use/allocated memory, GPU die temperature & IOReport wattage, and rolling history.
   3. **Memory (RAM)** — active/wired/compressed/cached/free breakdown, memory pressure, swap usage, Retina donut icon, and top memory processes.
-  4. **Disk** — live read/write throughput, lifetime I/O totals, normalized activity chart, and mounted internal/external volumes table.
-  5. **Network** — active interface & local IPv4, live download/upload rates (`dual_label` or `dual_sparkline`), and session totals.
-  6. **Battery** — native battery capsule with charging bolt, charge %, health %, cycle count, wattage, voltage, temperature, and time remaining (auto-hides on desktop Macs).
-  7. **Sensors & Fans** — thermal state, peak temperature, full hardware sensor table, and fan RPMs.
-  8. **Bluetooth** — connected Bluetooth HID peripheral battery levels (auto-hides when no battery-reporting peripherals are connected).
-  9. **World Clock** — pure-Blood multi-timezone UTC offset clock (`UTC`, `AMS`, `NYC`, `TYO`, configurable in `config.json`).
-- **Built-in Flagship Extension: `plasma` (GPU Runtime & Job Queue)**:
-  - Monitors Colab GPU runtimes, VRAM, utilization, temperature, quota windows, and scheduled jobs via the `plasma` CLI, with Retina pie/donut menu-bar chart, live gauges, job table, and one-click `Open PlasmaUI`.
+  4. **Disk & NVMe SMART** — live read/write throughput, lifetime I/O totals, NVMe SMART health status / wear % / SSD temperature, top disk I/O processes, and mounted internal/external volumes.
+  5. **Network, Wi-Fi & Connectivity** — selectable active interface (`Auto` or any discovered interface), live download/upload rates (`network_arrows`, `dual_label`, or `dual_sparkline`), Wi-Fi SSID/RSSI/noise/channel/band/Tx rate, DNS servers, live ping latency chart, and strictly **opt-in** public IP & country lookup.
+  6. **Battery & Power** — native battery capsule with charging bolt, charge %, health %, cycle count, adapter wattage, voltage, temperature, Low Power Mode, Optimized Charging, and rolling % history (auto-hides on desktop Macs).
+  7. **Sensors, Fans & Apple Silicon Power** — IOHID die temperatures (CPU/GPU/SoC), IOReport power rails (CPU/GPU/ANE/Package watts), thermal state, fan RPMs, and peak temperature chart.
+  8. **Bluetooth** — connected Bluetooth HID & audio peripheral battery levels including AirPods Left/Right/Case split batteries (auto-hides when none are connected).
+  9. **World Clock** — pure-Blood multi-timezone UTC offset clock with quick Add/Remove timezone controls directly in Settings.
+- **3 Built-in Flagship Extensions**:
+  1. **`plasma` (Plasma GPU)** — monitors Colab GPU runtimes, OptiX/VRAM, utilization, temperature, provisioning quota windows, and scheduled job queues via `plasma`, with Retina pie/donut/tachometer chart and one-click `Open PlasmaUI`.
+  2. **`newsfeed` (News Feed)** — polls any configurable **RSS 2.0, Atom XML, or JSON Feed** URL (defaults to Hacker News frontpage), displays headlines with one-click browser open buttons, manual Refresh, and optional new-headline macOS notifications.
+  3. **`cloudlens` (CloudLens Stats)** — displays Well-Architected cloud posture score, grade, pillar breakdown, findings severity donut, coverage, and savings from `cloudlens-engine eval` cached `metrics.json`, with on-demand or scheduled `cloudlens-collector-aws` + `cloudlens-engine` evaluation.
 - **Open Extension Protocol (`bloodstats.extension.v1`)**:
-  - Drop any executable extension (Blood, Bash, Python, Go, Rust, Node, Swift) into `~/.config/blood-stats/extensions/` — no recompilation needed!
-  - Auto-rendered **Extensions Config** UI generated dynamically from each manifest's `config_schema` (`bool`, `text`, `number`, `select`).
+  - Drop any executable extension (Blood, Bash, Python, Go, Rust, Node, Swift) into `~/.config/blood-stats/extensions/` — no recompilation needed.
+  - Auto-rendered **Extensions Config** UI generated dynamically from each manifest's `config_schema` (`bool`, `text`/`string`, `number`/`int`, `select`).
   - Full developer guide and starter kits: **[docs/EXTENSION_API.md](docs/EXTENSION_API.md)**, [examples/extensions/uptime-demo](examples/extensions/uptime-demo), and [examples/extensions/blood-starter](examples/extensions/blood-starter).
-- **Native macOS Settings & Alerts**:
-  - Live **Launch at Login** toggle (`SMAppService.mainApp`), configurable poll interval (`1s`–`10s`), per-module widget style & visibility, hardware threshold alerts, Notification Center banners, system sounds, and floating popups with cooldown deduplication & 15-minute snooze.
+- **Native macOS Settings, Pause/Resume & Alerts**:
+  - **Pause / Resume Sampling** from the Dashboard, any popover footer, any right-click menu, or Settings.
+  - Live **Launch at Login** toggle (`SMAppService.mainApp`), configurable poll interval (`1s`–`10s`), hardware alert thresholds, macOS Notification Center banners, system sounds, and floating popups with cooldown deduplication & 15-minute snooze.
 
 ---
 
@@ -38,7 +44,7 @@ Inspired by the MIT-licensed [`exelban/stats`](https://github.com/exelban/stats)
 - macOS 15.0+ (Apple Silicon arm64)
 - **Blood `0.0.28`** on `PATH` (`~/.blood/bin/blood`)
 - **`bandage`** on `PATH`
-- **Visual Blood** installed at `/Applications/VisualBlood.app` (with `blood-swift-kit v0.15.0`)
+- **Visual Blood** installed at `/Applications/VisualBlood.app` (with `blood-swift-kit v0.16.0`)
 
 ### Build, Verify & Install
 
@@ -71,25 +77,28 @@ Then open **Extensions Config…** → **Reload Discovery** in BloodStats to see
 blood-stats/
 ├── workspace.blood                 # Blood 0.0.28 workspace (pkg/core)
 ├── Makefile                        # Fail-fast make pipeline & /Applications install
-├── app.vbf.json                    # 3-form Visual Blood app (Dashboard, Settings, Extensions)
+├── app.vbf.json                    # 3-form Visual Blood v0.2.0 app (Dashboard, Settings, Extensions)
 ├── pkg/core/                       # blood_stats_core (strictly caps: [], zero I/O, zero unsafe)
 │   └── src/
-│       ├── lib.blood               # Config schema, JSON codec, formatters
-│       ├── telemetry.blood         # 61-field native macOS telemetry decoder & world clocks
+│       ├── lib.blood               # Config schema, module ordering, secondary layers, formatters
+│       ├── telemetry.blood         # Deep Apple Silicon & macOS telemetry decoder & world clocks
 │       ├── history.blood           # 30-sample rolling ring buffers & Swift Charts points
 │       ├── extension_api.blood     # bloodstats.extension.v1 engine + built-in plasma extension
-│       ├── formatters.blood        # BarSlotSpec builders for all 9 HW modules & extensions
+│       ├── newsfeed.blood          # Pure-Blood RSS 2.0 / Atom / JSON Feed built-in extension
+│       ├── cloudlens.blood         # Pure-Blood CloudLens Well-Architected built-in extension
+│       ├── formatters.blood        # BarSlotSpec, multi-layer stacking & Combined Mode builders
 │       └── lib_tests.blood         # blood test --guard unit test suite
 ├── docs/EXTENSION_API.md           # Third-party bloodstats.extension.v1 specification
 ├── examples/extensions/            # Copy-pasteable Shell & Blood 0.0.28 starter extensions
 └── scripts/security-check.sh       # Zero unsafe, zero Swift/Obj-C, gitleaks check
 ```
 
-User configuration and extensions live under `~/.config/blood-stats/`:
+User configuration, cache, and extensions live under `~/.config/blood-stats/`:
 
 ```text
 ~/.config/blood-stats/
-├── config.json                     # Global settings, alert thresholds & module styles
+├── config.json                     # Global settings, Combined Mode, thresholds & module styles
+├── cache/                          # Cached CloudLens evaluation reports
 ├── state/<ext-id>/                 # Per-extension writable cache directory
 └── extensions/
     ├── <ext-id>.json               # Standalone extension manifest

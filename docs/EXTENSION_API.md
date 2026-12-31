@@ -112,8 +112,8 @@ Every entry in `config_schema` automatically generates a native macOS control in
 | `field_type` | Rendered Control | Example `default_value` | Notes |
 |---|---|---|---|
 | `"bool"` | Native macOS Toggle switch | `"true"` or `"false"` | Saved & passed as `"true"` / `"false"`. |
-| `"text"` | Text field | `"https://status.example.com"` | Arbitrary UTF-8 string. |
-| `"number"` | Numeric text field | `"4.0"` or `"60"` | Stored as string; parse as float/int in your scraper. |
+| `"text"` / `"string"` | Text field | `"https://status.example.com"` | Arbitrary UTF-8 string. |
+| `"number"` / `"int"` | Numeric text field | `"4.0"` or `"60"` | Stored as string; parse as float/int in your scraper. |
 | `"select"` | Native Pop-up Picker | `"pie"` | Populated from `options: [...]`. Invalid saved values fall back to `default_value`. |
 
 Special convention: if `widget_defaults.allow_style_override` is `true` and your `config_schema` defines a `widget_style` field, BloodStats automatically applies the selected style even if your scraper emits a static `widget.kind`.
@@ -197,7 +197,7 @@ Your `command` MUST print a single JSON object to **stdout** and exit `0`. (Bloo
 }
 ```
 
-### 5.1 Supported `widget.kind` Values (9 Native Retina Styles)
+### 5.1 Supported `widget.kind` Values (11 Native Retina Styles)
 
 | `widget.kind` | Required Fields | Optional Fields | Visual Rendering |
 |---|---|---|---|
@@ -210,8 +210,22 @@ Your `command` MUST print a single JSON object to **stdout** and exit `0`. (Bloo
 | `"battery"` | `values: [pct, charging_flag]` (`pct` `0..100`, `charging_flag` `1.0` or `0.0`) | `color`, `title` | Native battery capsule with fill level & charging bolt. |
 | `"dot"` | `color` (hex `#RRGGBB`) | `title` | Crisp glowing status dot + optional text label. |
 | `"symbol"` | `symbol` (macOS SF Symbol name) | `title` | Native macOS SF Symbol + optional text label. |
+| `"tachometer"` | `values: [pct]` (`0..100`) | `color`, `title` | 20×18pt radial 240° arc gauge with active sweep & needle. |
+| `"network_arrows"` | `values: [rx_bps, tx_bps]` | `color` (RX), `color2` (TX), `title` | 22×18pt dual vertical activity arrows (`↓` lit when RX > 512 B/s, `↑` lit when TX > 512 B/s). |
 
-### 5.2 Popover `gui` Blocks
+Hardware modules also support multi-layer composite icons (`secondary_widget_kind`) and **Combined Mode** (`widget_kind: "multi"` via `widget_layers`).
+
+### 5.2 Built-in Flagship Extensions
+
+BloodStats ships with three built-in `bloodstats.extension.v1` extensions configured through **Settings → Extensions**:
+
+| ID | Name | Purpose | Key `config_schema` Options |
+|---|---|---|---|
+| `plasma` | Plasma GPU | Colab GPU runtime (tier/OptiX/VRAM), provisioning quota (`1m`/`4h`/`24h`), and scheduled job queue via `plasma` CLI | `widget_style`, `menubar_stat`, `show_instance`, `pie_donut`, `pie_include_queued` |
+| `newsfeed` | News Feed | Configurable RSS 2.0, Atom XML, or JSON Feed headlines with clickable article actions & new-headline notifications | `feed_url`, `feed_name`, `max_items`, `widget_style`, `notify_new` |
+| `cloudlens` | CloudLens Stats | Well-Architected cloud posture score, pillar table, findings breakdown, spend & savings via `cloudlens-engine` | `aws_profile`, `region`, `spec_path`, `eval_profile`, `skip_cost`, `auto_scrape`, `widget_style` |
+
+### 5.3 Popover `gui` Blocks
 
 All blocks inside `gui` are optional — omit empty blocks and BloodStats renders only populated sections:
 - `cards`: array of `{ "title", "body" }` rounded info cards (supports `\n` multi-line bodies).
@@ -224,7 +238,7 @@ All blocks inside `gui` are optional — omit empty blocks and BloodStats render
   - If `open_url` is non-empty, BloodStats opens the URL in the default browser.
   - Otherwise, BloodStats runs `action_command` with `action_args` + `--action <id>` and `BLOODSTATS_ACTION_ID=<id>`, then triggers an immediate refresh poll!
 
-### 5.3 `alerts`
+### 5.4 `alerts`
 
 Emit items in `alerts` when an actionable threshold is breached:
 - `priority`: `1` (critical / high-priority) or `2` (warning).

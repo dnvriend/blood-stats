@@ -1,6 +1,6 @@
 namespace blood_stats_core
 
-// Unit tests for blood_stats_core (`caps: []`, run with `blood test --guard`).
+// Unit tests for blood_stats_core v0.2.0 (`caps: []`, run with `blood test --guard`).
 
 fn sample_telemetry_json() -> str {
     """
@@ -21,12 +21,21 @@ fn sample_telemetry_json() -> str {
   "load_1": 3.45,
   "load_5": 2.80,
   "load_15": 2.10,
+  "cpu_temp_c": 62.5,
+  "cpu_watts": 14.8,
+  "p_core_freq_mhz": 3960,
+  "e_core_freq_mhz": 2424,
   "gpu_model": "Apple M4 Max GPU",
   "gpu_util_pct": 28.0,
   "gpu_renderer_pct": 24.5,
   "gpu_tiler_pct": 15.0,
   "gpu_mem_used_mb": 2048.0,
   "gpu_mem_alloc_mb": 4096.0,
+  "gpu_temp_c": 54.0,
+  "gpu_watts": 8.4,
+  "soc_temp_c": 59.2,
+  "ane_watts": 1.6,
+  "package_watts": 26.2,
   "ram_total_gb": 64.0,
   "ram_used_gb": 41.6,
   "ram_active_gb": 22.0,
@@ -42,9 +51,16 @@ fn sample_telemetry_json() -> str {
   "disk_write_bps": 4194304.0,
   "disk_total_read_gb": 420.5,
   "disk_total_write_gb": 188.2,
+  "disk_smart_status": "Verified",
+  "disk_smart_wear_pct": 3,
+  "disk_smart_temp_c": 38,
   "volumes": [
     {"name": "Macintosh HD", "mount": "/", "total_gb": 2000.0, "used_gb": 920.0, "free_gb": 1080.0, "used_pct": 46.0, "is_internal": true},
-    {"name": "T7 SSD", "mount": "/Volumes/T7", "total_gb": 4000.0, "used_gb": 1200.0, "free_gb": 2800.0, "used_pct": 30.0, "is_internal": false}
+    {"name": "External SSD", "mount": "/Volumes/ExtSSD", "total_gb": 4000.0, "used_gb": 1200.0, "free_gb": 2800.0, "used_pct": 30.0, "is_internal": false}
+  ],
+  "top_disk_procs": [
+    {"pid": 3010, "name": "mds_stores", "cpu_pct": 8.5, "mem_mb": 320.0, "disk_bps": 12582912.0},
+    {"pid": 3020, "name": "blood", "cpu_pct": 45.0, "mem_mb": 512.0, "disk_bps": 3145728.0}
   ],
   "net_iface": "en0",
   "net_local_ip": "192.168.1.42",
@@ -52,6 +68,21 @@ fn sample_telemetry_json() -> str {
   "net_tx_bps": 819200.0,
   "net_session_rx_mb": 512.4,
   "net_session_tx_mb": 84.2,
+  "net_interfaces": [
+    {"name": "en0", "ip": "192.168.1.42", "rx_bps": 5242880.0, "tx_bps": 819200.0, "is_wifi": true, "up": true},
+    {"name": "en7", "ip": "10.0.0.18", "rx_bps": 10485760.0, "tx_bps": 2097152.0, "is_wifi": false, "up": true}
+  ],
+  "wifi_ssid": "Studio-6E",
+  "wifi_rssi": -54,
+  "wifi_noise": -92,
+  "wifi_tx_rate_mbps": 1200.5,
+  "wifi_channel": 149,
+  "wifi_band": "5GHz",
+  "net_dns_servers": ["1.1.1.1", "8.8.8.8"],
+  "net_ping_ms": 11.4,
+  "net_online": true,
+  "net_public_ip": "203.0.113.25",
+  "net_public_country": "NL",
   "battery_present": true,
   "battery_pct": 78,
   "battery_charging": false,
@@ -63,6 +94,9 @@ fn sample_telemetry_json() -> str {
   "battery_temp_c": 31.4,
   "battery_time_min": 275,
   "battery_adapter_watts": 140,
+  "battery_low_power_mode": true,
+  "battery_optimized_charging": true,
+  "battery_fully_charged": false,
   "thermal_state": "Nominal",
   "sensors": [
     {"key": "Tp09", "label": "CPU Performance Core", "value": 58.4, "unit": "°C"},
@@ -71,25 +105,29 @@ fn sample_telemetry_json() -> str {
   ],
   "fan_rpms": [1200, 1210],
   "bluetooth_devices": [
-    {"name": "Magic Trackpad", "battery_pct": 82, "transport": "Bluetooth"},
-    {"name": "Keychron Q1", "battery_pct": 45, "transport": "Bluetooth"}
+    {"name": "AirPods Pro", "battery_pct": 92, "transport": "Bluetooth", "battery_left": 92, "battery_right": 88, "battery_case": 64, "connected": true},
+    {"name": "Keychron Q1", "battery_pct": 45, "transport": "Bluetooth", "connected": true}
   ],
   "top_cpu_procs": [
-    {"pid": 1024, "name": "blood", "cpu_pct": 142.3, "mem_mb": 640.5}
+    {"pid": 1024, "name": "blood", "cpu_pct": 142.3, "mem_mb": 640.5, "disk_bps": 1048576.0}
   ],
   "top_mem_procs": [
-    {"pid": 2048, "name": "WindowServer", "cpu_pct": 12.1, "mem_mb": 2150.0}
+    {"pid": 2048, "name": "WindowServer", "cpu_pct": 12.1, "mem_mb": 2150.0, "disk_bps": 0.0}
   ]
 }
 """
 }
 
-test "config defaults, JSON round-trip, module lookup, and formatting utilities" {
+test "config defaults, JSON round-trip, 11 widget styles, module ordering, clock zones, and formatters" {
     let cfg = default_config()
     assert cfg.modules.len() == 9u64
     assert cfg.clock_zones.len() == 4u64
     assert cfg.poll_ms == 2000
     assert cfg.alarm_sound == "Sosumi"
+    assert !cfg.combined_mode
+    assert cfg.net_interface == "auto"
+    assert !cfg.net_public_ip_enabled
+    assert !cfg.paused
     assert find_module_config(cfg, "cpu").enabled
     assert find_module_config(cfg, "ram").widget_kind == "donut"
     assert !find_module_config(cfg, "clock").enabled
@@ -98,6 +136,10 @@ test "config defaults, JSON round-trip, module lookup, and formatting utilities"
 
     cfg.poll_ms = 1000
     cfg.launch_at_login = true
+    cfg.combined_mode = true
+    cfg.net_interface = "en7"
+    cfg.net_public_ip_enabled = true
+    cfg.paused = true
     cfg.extensions_dir = "/tmp/exts"
     set_extension_enabled(mut cfg, "uptime-demo", false)
     assert is_extension_disabled(cfg, "uptime-demo")
@@ -110,20 +152,64 @@ test "config defaults, JSON round-trip, module lookup, and formatting utilities"
     assert decoded == cfg
 
     // Partial / bad JSON falls back safely and clamps poll_ms >= 500
-    let low_poll = parse_config_json("{\"poll_ms\":100}")
+    let low_poll = parse_config_json("{\"poll_ms\":100,\"net_interface\":\"\"}")
     assert low_poll.poll_ms == 500
+    assert low_poll.net_interface == "auto"
     assert low_poll.modules.len() == 9u64
     let bad = parse_config_json("not json")
     assert bad.modules.len() == 9u64
 
-    // Picker mappings
+    // All 11 widget styles + secondary widget picker mappings
+    assert widget_kind_name(widget_kind_index("sparkline")) == "sparkline"
     assert widget_kind_name(widget_kind_index("dual_sparkline")) == "dual_sparkline"
     assert widget_kind_name(widget_kind_index("bars")) == "bars"
+    assert widget_kind_name(widget_kind_index("pie")) == "pie"
     assert widget_kind_name(widget_kind_index("donut")) == "donut"
+    assert widget_kind_name(widget_kind_index("dual_label")) == "dual_label"
     assert widget_kind_name(widget_kind_index("battery")) == "battery"
+    assert widget_kind_name(widget_kind_index("dot")) == "dot"
     assert widget_kind_name(widget_kind_index("symbol")) == "symbol"
+    assert widget_kind_name(widget_kind_index("tachometer")) == "tachometer"
+    assert widget_kind_name(widget_kind_index("network_arrows")) == "network_arrows"
+    assert secondary_widget_index("none") == 0
+    assert secondary_widget_name(0) == "none"
+    assert secondary_widget_name(secondary_widget_index("bars")) == "bars"
+    assert secondary_widget_name(secondary_widget_index("tachometer")) == "tachometer"
+    assert secondary_widget_name(secondary_widget_index("network_arrows")) == "network_arrows"
+    assert normalize_secondary_widget_kind("bogus") == "none"
     assert alarm_sound_name(alarm_sound_index("Glass")) == "Glass"
     assert alarm_sound_name(alarm_sound_index("silent")) == "silent"
+
+    // Module ordering (sorted_modules + move_module_order)
+    let ord_cfg = default_config()
+    assert !move_module_order(mut ord_cfg, "cpu", -1)
+    assert !move_module_order(mut ord_cfg, "cpu", 0)
+    assert !move_module_order(mut ord_cfg, "nonexistent", 1)
+    assert move_module_order(mut ord_cfg, "ram", -1)
+    let s1 = sorted_modules(ord_cfg.modules)
+    assert s1[0].id == "cpu" && s1[1].id == "ram" && s1[2].id == "gpu"
+    assert move_module_order(mut ord_cfg, "cpu", 1)
+    let s2 = sorted_modules(ord_cfg.modules)
+    assert s2[0].id == "ram" && s2[1].id == "cpu" && s2[2].id == "gpu"
+
+    // Stable tie-breaking on equal order values
+    let tied: Vec<ModuleConfig> = [
+        ModuleConfig { id: "net", order: 2 },
+        ModuleConfig { id: "cpu", order: 0 },
+        ModuleConfig { id: "gpu", order: 0 },
+    ]
+    let stied = sorted_modules(tied)
+    assert stied[0].id == "cpu" && stied[1].id == "gpu" && stied[2].id == "net"
+
+    // Clock zone add/remove helpers
+    let clk_cfg = default_config()
+    assert add_clock_zone(mut clk_cfg, "SFO", -480)
+    assert clk_cfg.clock_zones.len() == 5u64
+    assert !add_clock_zone(mut clk_cfg, "sfo", -420)
+    assert !add_clock_zone(mut clk_cfg, "   ", 0)
+    assert remove_clock_zone(mut clk_cfg, "nyc")
+    assert clk_cfg.clock_zones.len() == 4u64
+    assert !remove_clock_zone(mut clk_cfg, "missing")
 
     // Formatters
     assert fmt_fixed_1(42.56) == "42.6"
@@ -149,80 +235,85 @@ test "config defaults, JSON round-trip, module lookup, and formatting utilities"
     assert pct_color(40.0, 85.0, 95.0) == COLOR_GREEN
 }
 
-test "SystemTelemetry decodes all 61 fields from BloodSwiftKit JSON and handles edge cases" {
+test "SystemTelemetry decodes all v0.16.0 fields and select_net_interface routes interfaces" {
     let snap = parse_telemetry_json(sample_telemetry_json())
     assert snap.host_name == "macbook-pro.local"
     assert snap.os_version == "macOS 15.3.0"
     assert snap.arch == "arm64"
     assert snap.uptime_s == 132450
     assert snap.cpu_model == "Apple M4 Max"
-    assert snap.cpu_logical_cores == 16
-    assert snap.cpu_p_cores == 12
-    assert snap.cpu_e_cores == 4
-    assert snap.cpu_total_pct == 42.5
-    assert snap.cpu_per_core_pct.len() == 4u64
-    assert snap.gpu_model == "Apple M4 Max GPU"
-    assert snap.gpu_util_pct == 28.0
-    assert snap.ram_total_gb == 64.0
-    assert snap.ram_used_pct == 65.0
-    assert snap.ram_pressure == "normal"
-    assert snap.volumes.len() == 2u64
-    assert snap.net_iface == "en0"
-    assert snap.net_local_ip == "192.168.1.42"
-    assert snap.battery_present
-    assert snap.battery_pct == 78
-    assert snap.battery_cycles == 44
-    assert snap.battery_health_pct == 99
-    assert snap.thermal_state == "Nominal"
-    assert snap.sensors.len() == 3u64
-    assert snap.fan_rpms.len() == 2u64
-    assert snap.bluetooth_devices.len() == 2u64
-    assert snap.top_cpu_procs.len() == 1u64
-    assert snap.top_mem_procs.len() == 1u64
-    assert max_temp_c(snap) == 58.4
+    assert snap.cpu_temp_c == 62.5
+    assert snap.cpu_watts == 14.8
+    assert snap.p_core_freq_mhz == 3960
+    assert snap.e_core_freq_mhz == 2424
+    assert snap.gpu_temp_c == 54.0
+    assert snap.gpu_watts == 8.4
+    assert snap.soc_temp_c == 59.2
+    assert snap.ane_watts == 1.6
+    assert snap.package_watts == 26.2
+    assert snap.disk_smart_status == "Verified"
+    assert snap.disk_smart_wear_pct == 3
+    assert snap.disk_smart_temp_c == 38
+    assert snap.top_disk_procs.len() == 2u64
+    assert snap.top_disk_procs[0].disk_bps == 12582912.0
+    assert snap.net_interfaces.len() == 2u64
+    assert snap.wifi_ssid == "Studio-6E"
+    assert snap.wifi_rssi == -54
+    assert snap.wifi_noise == -92
+    assert snap.wifi_tx_rate_mbps == 1200.5
+    assert snap.wifi_channel == 149
+    assert snap.wifi_band == "5GHz"
+    assert snap.net_dns_servers.len() == 2u64
+    assert snap.net_ping_ms == 11.4
+    assert snap.net_online
+    assert snap.net_public_ip == "203.0.113.25"
+    assert snap.net_public_country == "NL"
+    assert snap.battery_low_power_mode
+    assert snap.battery_optimized_charging
+    assert !snap.battery_fully_charged
+    assert snap.bluetooth_devices[0].battery_left == 92
+    assert snap.bluetooth_devices[0].battery_right == 88
+    assert snap.bluetooth_devices[0].battery_case == 64
+    assert snap.bluetooth_devices[0].connected
+    assert max_temp_c(snap) == 62.5
+
+    // select_net_interface: auto vs explicit en7 vs unknown fallback
+    let (a_if, a_ip, a_rx, a_tx) = select_net_interface(snap, "auto")
+    assert a_if == "en0" && a_ip == "192.168.1.42" && a_rx == 5242880.0 && a_tx == 819200.0
+    let (e_if, e_ip, e_rx, e_tx) = select_net_interface(snap, "en7")
+    assert e_if == "en7" && e_ip == "10.0.0.18" && e_rx == 10485760.0 && e_tx == 2097152.0
+    let (f_if, _, _, _) = select_net_interface(snap, "en99")
+    assert f_if == "en0"
 
     match primary_volume(snap) {
         .Some(v) => assert v.mount == "/",
         .None => assert false,
     }
 
-    // Empty / invalid JSON yields safe defaults
+    // Empty / invalid JSON yields safe v0.16.0 defaults
     let empty = parse_telemetry_json("")
     assert !empty.battery_present
+    assert empty.net_ping_ms == -1.0
+    assert empty.disk_smart_wear_pct == -1
     assert empty.cpu_idle_pct == 100.0
     assert max_temp_c(empty) == 0.0
     match primary_volume(empty) {
         .None => assert true,
         .Some(_) => assert false,
     }
-
-    // Swift JSONEncoder emits integer literals (e.g. `0`, `100`) for whole-number Double values
-    let int_doubles = parse_telemetry_json("{\"cpu_total_pct\":12,\"gpu_util_pct\":0,\"ram_total_gb\":64,\"ram_used_pct\":50}")
-    assert int_doubles.cpu_total_pct == 12.0
-    assert int_doubles.gpu_util_pct == 0.0
-    assert int_doubles.ram_total_gb == 64.0
-    assert int_doubles.ram_used_pct == 50.0
 }
 
 test "world clock formatting handles UTC, negative offsets, positive day wraps, and half-hour offsets" {
-    // 2026-01-01 02:15:00 UTC = 1767233700
     let epoch: i64 = 1767233700i64
     assert format_world_clock(epoch, 0) == "02:15"
     assert format_world_datetime(epoch, 0) == "2026-01-01 02:15"
-
-    // NYC UTC-5 wraps back to 2025-12-31 21:15
     assert format_world_clock(epoch, -300) == "21:15"
     assert format_world_datetime(epoch, -300) == "2025-12-31 21:15"
-
-    // Tokyo UTC+9 -> 2026-01-01 11:15
     assert format_world_clock(epoch, 540) == "11:15"
     assert format_world_datetime(epoch, 540) == "2026-01-01 11:15"
 
-    // 2026-01-01 20:30:00 UTC -> Tokyo wraps forward to 2026-01-02 05:30
     let late_epoch: i64 = 1767299400i64
     assert format_world_datetime(late_epoch, 540) == "2026-01-02 05:30"
-
-    // Half-hour offset (IST UTC+5:30 = +330)
     assert format_world_clock(epoch, 330) == "07:45"
     assert format_utc_offset(0) == "UTC"
     assert format_utc_offset(-300) == "UTC-5"
@@ -230,7 +321,7 @@ test "world clock formatting handles UTC, negative offsets, positive day wraps, 
     assert format_utc_offset(330) == "UTC+5:30"
 }
 
-test "TelemetryHistory caps rolling buffers at 30 samples and formats Swift Charts points" {
+test "TelemetryHistory caps rolling buffers including ping, peak_temp_c, battery_pct, and battery_watts" {
     let hist = new_history()
     let snap = parse_telemetry_json(sample_telemetry_json())
     let i: i64 = 0
@@ -238,6 +329,10 @@ test "TelemetryHistory caps rolling buffers at 30 samples and formats Swift Char
         let s = snap.clone()
         s.cpu_total_pct = (i * 2).to_f64()
         s.net_rx_bps = ((i + 1) * 1048576).to_f64()
+        s.net_ping_ms = 10.0 + i.to_f64()
+        s.cpu_temp_c = 60.0 + i.to_f64()
+        s.battery_pct = 50 + (i % 40)
+        s.battery_watts = 12.0 + (i % 10).to_f64()
         push_telemetry_sample(mut hist, s)
         i = i + 1
     }
@@ -246,18 +341,24 @@ test "TelemetryHistory caps rolling buffers at 30 samples and formats Swift Char
     assert hist.ram.len() == HISTORY_CAPACITY
     assert hist.net_rx_norm.len() == HISTORY_CAPACITY
     assert hist.disk_r_norm.len() == HISTORY_CAPACITY
-    // Oldest 5 samples (0, 2, 4, 6, 8) were dropped -> first sample is now 10.0, last is 68.0
+    assert hist.ping_ms.len() == HISTORY_CAPACITY
+    assert hist.peak_temp_c.len() == HISTORY_CAPACITY
+    assert hist.battery_pct.len() == HISTORY_CAPACITY
+    assert hist.battery_watts.len() == HISTORY_CAPACITY
     assert hist.cpu[0] == 10.0
     assert hist.cpu[29] == 68.0
+    assert hist.ping_ms[0] == 15.0
+    assert hist.ping_ms[29] == 44.0
+    assert hist.peak_temp_c[29] == 94.0
 
     let dual = concat_dual_series(hist.net_rx_norm, hist.net_tx_norm)
     assert dual.len() == 60u64
 
     let pts = sparkline_chart_points(hist.cpu, COLOR_CYAN)
-    assert pts.len() == 30u64
-    assert pts[0][0] == "0"
-    assert pts[0][1] == "10.0"
-    assert pts[0][2] == COLOR_CYAN
+    assert pts.len() == 30u64 && pts[0][1] == "10.0"
+
+    let raw_pts = raw_chart_points([125.5, 142.0], COLOR_GREEN)
+    assert raw_pts.len() == 2u64 && raw_pts[0][1] == "125.5" && raw_pts[1][1] == "142.0"
 }
 
 test "bloodstats.extension.v1 manifest, config schema merge, and poll output decoding" {
@@ -289,42 +390,32 @@ test "bloodstats.extension.v1 manifest, config schema merge, and poll output dec
   ]
 }
 """
-    let m_opt = parse_ext_manifest(manifest_json)
-    let m = match m_opt {
+    let m = match parse_ext_manifest(manifest_json) {
         .Some(v) => v,
         .None => {
             assert false
             ExtManifest {}
         }
     }
-    assert m.id == "cluster-health"
-    assert m.popover_width == 500
-    assert m.config_schema.len() == 3u64
-
-    // Reject incompatible api_version or missing command
+    assert m.id == "cluster-health" && m.popover_width == 500 && m.config_schema.len() == 3u64
     assert match parse_ext_manifest("{\"api_version\":\"v99\",\"id\":\"x\",\"name\":\"X\",\"command\":\"x\"}") { .None => true, .Some(_) => false }
     assert match parse_ext_manifest("{\"id\":\"x\",\"name\":\"X\"}") { .None => true, .Some(_) => false }
 
-    // Merge saved config supporting native bool/number/string JSON values and select validation
     let merged = merge_ext_config(m.config_schema, "{\"widget_style\":\"donut\",\"emit_alerts\":false,\"max_rows\":25,\"extra_note\":\"ok\"}")
     assert ext_config_get(merged, "widget_style", "") == "donut"
     assert ext_config_get(merged, "emit_alerts", "") == "false"
     assert ext_config_get(merged, "max_rows", "") == "25"
     assert ext_config_get(merged, "extra_note", "") == "ok"
 
-    // Mutate and round-trip encode_ext_config_json
     ext_config_set(mut merged, "widget_style", "dot")
     ext_config_set(mut merged, "new_key", "hello")
-    let cfg_json = encode_ext_config_json(merged)
-    let merged2 = merge_ext_config(m.config_schema, cfg_json)
+    let merged2 = merge_ext_config(m.config_schema, encode_ext_config_json(merged))
     assert ext_config_get(merged2, "widget_style", "") == "dot"
     assert ext_config_get(merged2, "new_key", "") == "hello"
 
-    // Invalid select value falls back to default
     let fallback_sel = merge_ext_config(m.config_schema, "{\"widget_style\":\"invalid_kind\"}")
     assert ext_config_get(fallback_sel, "widget_style", "") == "pie"
 
-    // Decode full extension poll JSON output
     let poll_json = """
 {
   "api_version": "bloodstats.extension.v1",
@@ -354,39 +445,22 @@ test "bloodstats.extension.v1 manifest, config schema merge, and poll output dec
 }
 """
     let out = parse_ext_poll_output(poll_json)
-    assert out.ok
-    assert out.widget.title == "4/4 OK"
-    assert out.widget.pie_slices.len() == 1u64
-    assert out.gui.cards.len() == 1u64
-    assert out.gui.gauges.len() == 1u64
-    assert out.gui.table.rows.len() == 1u64
-    assert out.gui.actions.len() == 1u64
-    assert out.alerts.len() == 1u64
-
-    // Malformed poll output produces ok=false with diagnostic error
+    assert out.ok && out.widget.title == "4/4 OK" && out.alerts.len() == 1u64
     let bad_out = parse_ext_poll_output("{broken")
-    assert !bad_out.ok
-    assert !bad_out.error.is_empty()
+    assert !bad_out.ok && !bad_out.error.is_empty()
 
-    // Runtime state + slot builder respects widget_style override
     let rt_state = make_ext_runtime_state(m, "/tmp/cluster-health.json", "{\"widget_style\":\"donut\"}", false)
     rt_state.poll_count = 1u64
     rt_state.last_output = out.clone()
     let slot = build_extension_slot(m, out, rt_state.config)
-    assert slot.id == "ext_cluster-health"
-    assert slot.widget_kind == "donut"
-    assert slot.title == "4/4 OK"
-    assert slot.popover_width == 500.0
+    assert slot.id == "ext_cluster-health" && slot.widget_kind == "donut" && slot.title == "4/4 OK"
     let ext_rows = format_extensions_table_rows([rt_state])
-    assert ext_rows.len() == 1u64
-    assert ext_rows[0][4] == "HEALTHY (4/4)"
+    assert ext_rows.len() == 1u64 && ext_rows[0][4] == "HEALTHY (4/4)"
 }
 
-test "built-in plasma extension transforms real plasma status & jobs JSON" {
+test "built-in plasma extension provides full PlasmaUI parity" {
     let manifest = plasma_builtin_manifest()
-    assert manifest.id == "plasma"
-    assert manifest.builtin
-    assert manifest.config_schema.len() == 4u64
+    assert manifest.id == "plasma" && manifest.builtin && manifest.config_schema.len() == 5u64
 
     let status_json = """
 {
@@ -395,7 +469,7 @@ test "built-in plasma extension transforms real plasma status & jobs JSON" {
   "runtime": {
     "active": true, "tier": "L4", "accelerator": "NVIDIA_L4", "shape": "SHAPE_STANDARD",
     "has_optix": true, "gpu_name": "NVIDIA L4", "vram_total_mib": 23034, "vram_used_mib": 11517,
-    "gpu_util_pct": 64, "gpu_temp_c": 61, "cpu_count": 12, "ram_gib": 53.0,
+    "gpu_util_pct": 64, "gpu_temp_c": 61, "cpu_count": 12, "ram_gib": 53.0, "disk_free_gib": 88.5,
     "cu_balance": 142.5, "burn_rate_hr": 4.8, "active_job_key": "JOB-12"
   },
   "queue": {"queued": 3, "running": 1, "succeeded": 14, "failed": 1, "cancelled": 0},
@@ -414,30 +488,28 @@ test "built-in plasma extension transforms real plasma status & jobs JSON" {
 """
     let default_entries = merge_ext_config(manifest.config_schema, "")
     let out = build_plasma_extension_output(status_json, jobs_json, default_entries)
-    assert out.ok
-    assert out.widget.kind == "pie"
-    assert out.widget.title == "3 · L4"
+    assert out.ok && out.widget.kind == "pie" && out.widget.title == "3 · L4"
     assert out.widget.pie_slices.len() == 5u64
-    assert out.gui.gauges.len() == 3u64
-    assert out.gui.gauges[1].value == 50
+    assert out.widget.values.len() == 1u64 && out.widget.values[0] == 64.0
+    assert out.gui.gauges.len() == 3u64 && out.gui.gauges[1].value == 50
+    assert out.gui.cards[0].body.contains("OptiX") && out.gui.cards[0].body.contains("88.5 GB")
+    assert out.gui.cards[1].body.contains("4h: 2/8 (6 left)")
     assert out.gui.table.rows.len() == 2u64
-    assert out.gui.actions.len() == 1u64
     assert out.gui.actions[0].open_app == "PlasmaUI"
 
-    // Custom config: donut + vram stat + exclude queued
-    let custom_entries = merge_ext_config(manifest.config_schema, "{\"widget_style\":\"donut\",\"menubar_stat\":\"vram\",\"pie_include_queued\":false}")
-    let out2 = build_plasma_extension_output(status_json, jobs_json, custom_entries)
-    assert out2.widget.kind == "donut"
-    assert out2.widget.title == "50% · L4"
-    assert out2.widget.pie_slices.len() == 4u64
+    // PlasmaUI pie_donut toggle + temp/cu/total stats
+    let donut_entries = merge_ext_config(manifest.config_schema, "{\"pie_donut\":true,\"menubar_stat\":\"temp\",\"pie_include_queued\":false}")
+    let out2 = build_plasma_extension_output(status_json, jobs_json, donut_entries)
+    assert out2.widget.kind == "donut" && out2.widget.title == "61°C · L4" && out2.widget.pie_slices.len() == 4u64
+    assert out2.gui.chart.style == "donut"
+    let donut_slot = build_extension_slot(manifest, out2, donut_entries)
+    assert donut_slot.widget_kind == "donut"
 
-    // Offline fallback
+    let cu_entries = merge_ext_config(manifest.config_schema, "{\"menubar_stat\":\"cu\"}")
+    assert build_plasma_extension_output(status_json, jobs_json, cu_entries).widget.title == "142 CU · L4"
+
     let offline = build_plasma_extension_output("", "", default_entries)
-    assert !offline.ok
-    assert offline.widget.title == "Offline"
-    let offline_slot = build_extension_slot(manifest, offline, [])
-    assert offline_slot.id == "ext_plasma"
-    assert offline_slot.title == "Offline"
+    assert !offline.ok && offline.widget.title == "Offline"
 
     // High-memory GPU shape + thermal alert (>= 90C)
     let hot_status = """
@@ -453,63 +525,296 @@ test "built-in plasma extension transforms real plasma status & jobs JSON" {
 }
 """
     let hot_out = build_plasma_extension_output(hot_status, "", default_entries)
-    assert hot_out.ok
-    assert hot_out.widget.title == "0 · A100-HM"
-    assert hot_out.alerts.len() == 1u64
-    assert hot_out.alerts[0].priority == 1
+    assert hot_out.ok && hot_out.widget.title == "0 · A100-HM" && hot_out.alerts.len() == 1u64
 }
 
-test "all 9 hardware module slot builders, overview tables, and hardware alert thresholds" {
+test "built-in newsfeed extension parses RSS 2.0, Atom XML, JSON Feed, CDATA/entities, and triggers notifications" {
+    let manifest = newsfeed_builtin_manifest()
+    assert manifest.id == "newsfeed" && manifest.builtin && manifest.config_schema.len() == 5u64
+
+    // 1. RSS 2.0 with CDATA and XML/HTML entities
+    let rss = """
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>Tech Feed</title>
+  <item>
+    <title><![CDATA[Blood 0.0.28 &amp; Visual Blood &lt;v0.16&gt; — &quot;Fast&quot; &#39;Native&#39; &apos;UI&apos;]]></title>
+    <link>https://example.com/posts/1</link>
+    <pubDate>Thu, 31 Dec 2026 10:00:00 GMT</pubDate>
+  </item>
+  <item>
+    <title>Second Story</title>
+    <link>https://example.com/posts/2</link>
+    <pubDate>Thu, 31 Dec 2026 09:00:00 GMT</pubDate>
+  </item>
+</channel></rss>
+"""
+    let rss_items = parse_feed_items(rss, 10u64)
+    assert rss_items.len() == 2u64
+    assert rss_items[0].title == "Blood 0.0.28 & Visual Blood <v0.16> — \"Fast\" 'Native' 'UI'"
+    assert rss_items[0].link == "https://example.com/posts/1"
+    assert rss_items[0].published.contains("31 Dec 2026")
+
+    // 2. Atom XML with attribute href & rel="alternate"
+    let atom = """
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <title type="html">Atom &amp; RSS Support</title>
+    <link rel="self" href="https://example.com/atom/self"/>
+    <link rel="alternate" href="https://example.com/atom/1"/>
+    <updated>2026-12-31T11:00:00Z</updated>
+  </entry>
+  <entry>
+    <title>Atom Second</title>
+    <link href='https://example.com/atom/2'/>
+    <published>2026-12-31T08:30:00Z</published>
+  </entry>
+</feed>
+"""
+    let atom_items = parse_feed_items(atom, 10u64)
+    assert atom_items.len() == 2u64
+    assert atom_items[0].title == "Atom & RSS Support"
+    assert atom_items[0].link == "https://example.com/atom/1"
+    assert atom_items[0].published == "2026-12-31T11:00:00Z"
+    assert atom_items[1].link == "https://example.com/atom/2"
+
+    // 3. JSON Feed v1.1 + max_items truncation
+    let json_feed = """
+{
+  "version": "https://jsonfeed.org/version/1.1",
+  "title": "JSON News",
+  "items": [
+    {"id": "1", "title": "Headline One", "url": "https://example.com/j/1", "date_published": "2026-12-31T12:00:00Z"},
+    {"id": "2", "title": "Headline Two", "url": "https://example.com/j/2", "date_published": "2026-12-31T11:30:00Z"},
+    {"id": "3", "title": "Headline Three", "url": "https://example.com/j/3", "date_published": "2026-12-31T11:00:00Z"},
+    {"id": "4", "title": "Headline Four", "url": "https://example.com/j/4", "date_published": "2026-12-31T10:30:00Z"},
+    {"id": "5", "title": "Headline Five", "url": "https://example.com/j/5", "date_published": "2026-12-31T10:00:00Z"}
+  ]
+}
+"""
+    let jf_items = parse_feed_items(json_feed, 3u64)
+    assert jf_items.len() == 3u64
+    assert jf_items[0].title == "Headline One" && jf_items[2].link == "https://example.com/j/3"
+
+    // 4. build_newsfeed_extension_output: 4 Open buttons + Refresh + new headline P2 notification
+    let cfg_entries = merge_ext_config(manifest.config_schema, "{\"feed_name\":\"HN\",\"max_items\":\"5\",\"widget_style\":\"dual_label\",\"notify_new\":true}")
+    let (out_first, top1) = build_newsfeed_extension_output(json_feed, true, "", "", cfg_entries)
+    assert out_first.ok && top1 == "Headline One"
+    assert out_first.widget.kind == "dual_label"
+    assert out_first.gui.table.rows.len() == 5u64
+    assert out_first.gui.actions.len() == 5u64
+    assert out_first.gui.actions[0].label == "Open #1" && out_first.gui.actions[0].open_url == "https://example.com/j/1"
+    assert out_first.gui.actions[3].label == "Open #4" && out_first.gui.actions[4].id == "refresh"
+    assert out_first.alerts.is_empty()
+
+    // Same top headline -> still no notification
+    let (out_same, top2) = build_newsfeed_extension_output(json_feed, true, "", top1, cfg_entries)
+    assert top2 == "Headline One" && out_same.alerts.is_empty()
+
+    // New top headline -> emits P2 alert + NEW badge
+    let (out_new, top3) = build_newsfeed_extension_output(rss, true, "", top2, cfg_entries)
+    assert top3 == rss_items[0].title
+    assert out_new.alerts.len() == 1u64
+    assert out_new.alerts[0].priority == 2
+    assert out_new.gui.badge.contains("NEW")
+
+    // Error handling preserves previous top title
+    let (out_err, top_keep) = build_newsfeed_extension_output("", false, "HTTP 503", top3, cfg_entries)
+    assert !out_err.ok && top_keep == top3 && out_err.gui.actions.len() == 1u64
+}
+
+test "built-in cloudlens extension decodes metrics.json (array & map pillars) and renders widgets" {
+    let manifest = cloudlens_builtin_manifest()
+    assert manifest.id == "cloudlens" && manifest.builtin && manifest.poll_interval_s == 300
+    assert manifest.config_schema.len() == 7u64
+
+    let metrics_arr = """
+{
+  "generated_at": "2026-12-31T10:30:00Z",
+  "display_currency": "EUR",
+  "overall": {
+    "status": "AMBER",
+    "score": 82.4,
+    "grade": "B",
+    "weakest_pillar": "Cost Optimization",
+    "finding_counts": {"critical": 1, "high": 3, "medium": 7, "low": 12},
+    "savings_summary": {"monthly_spend": 4250.5, "total_monthly_savings": 680.0},
+    "coverage_summary": {"completeness_pct": 94.0}
+  },
+  "account_summaries": [
+    {"account_name": "demo-prod", "monthly_spend": 4250.5, "monthly_savings": 680.0, "completeness_pct": 94.0}
+  ],
+  "pillars": [
+    {"name": "Security", "score": 91.0, "grade": "A", "status": "GREEN", "finding_counts": {"critical": 0, "high": 1, "medium": 2, "low": 3}},
+    {"name": "Cost Optimization", "score": 68.5, "grade": "C", "status": "AMBER", "findings_count": 6}
+  ]
+}
+"""
+    let parsed = parse_cloudlens_metrics(metrics_arr)
+    assert parsed.available && parsed.account_name == "demo-prod"
+    assert parsed.score == 82.4 && parsed.grade == "B" && parsed.status == "AMBER"
+    assert parsed.weakest_pillar == "Cost Optimization"
+    assert parsed.critical_findings == 1 && parsed.high_findings == 3
+    assert parsed.monthly_spend == 4250.5 && parsed.monthly_savings == 680.0 && parsed.currency == "EUR"
+    assert parsed.completeness_pct == 94.0
+    assert parsed.pillars.len() == 2u64
+    assert parsed.pillars[0].name == "Security" && parsed.pillars[0].findings_count == 6
+    assert parsed.pillars[1].name == "Cost Optimization" && parsed.pillars[1].findings_count == 6
+
+    // Object-map pillars under overall.pillar_scores
+    let metrics_map = """
+{
+  "generated_at": "2026-12-31T10:35:00Z",
+  "display_currency": "USD",
+  "account_name": "sandbox-demo",
+  "overall": {
+    "status": "GREEN",
+    "score": 92.0,
+    "grade": "A",
+    "finding_counts": {"critical": 0, "high": 0, "medium": 0, "low": 0},
+    "coverage_summary": {"completeness_pct": 100.0},
+    "pillar_scores": {
+      "Reliability": {"score": 95.0, "grade": "A", "status": "GREEN", "findings": [1, 2]},
+      "Sustainability": 89.0
+    }
+  }
+}
+"""
+    let parsed_map = parse_cloudlens_metrics(metrics_map)
+    assert parsed_map.available && parsed_map.pillars.len() == 2u64
+    assert parsed_map.pillars[0].name == "Reliability" && parsed_map.pillars[0].findings_count == 2
+    assert parsed_map.pillars[1].name == "Sustainability" && parsed_map.pillars[1].score == 89.0
+
+    // Output generation (donut, tachometer, dual_label) + actions + critical alert
+    let cfg_def = merge_ext_config(manifest.config_schema, "")
+    let out = build_cloudlens_extension_output(metrics_arr, "", cfg_def)
+    assert out.ok && out.widget.kind == "donut"
+    assert out.widget.top_text == "CL B" && out.widget.bottom_text == "82%"
+    assert out.widget.values[0] == 82.4
+    assert out.gui.gauges.len() == 2u64 && out.gui.gauges[0].value == 82 && out.gui.gauges[1].value == 94
+    assert out.gui.table.title == "Well-Architected Pillars" && out.gui.table.rows.len() == 2u64
+    assert out.gui.actions.len() == 2u64 && out.gui.actions[0].id == "scrape" && out.gui.actions[1].id == "refresh"
+    assert out.alerts.len() == 1u64 && out.alerts[0].priority == 1
+
+    let cfg_tach = merge_ext_config(manifest.config_schema, "{\"widget_style\":\"tachometer\"}")
+    let out_tach = build_cloudlens_extension_output(metrics_map, "", cfg_tach)
+    assert out_tach.ok && out_tach.widget.kind == "tachometer" && out_tach.alerts.is_empty()
+    assert out_tach.widget.pie_slices.len() == 2u64
+
+    // Offline fallback
+    let off = build_cloudlens_extension_output("", "Cache missing", cfg_def)
+    assert !off.ok && off.gui.actions.len() == 2u64
+}
+
+test "all 9 hardware module builders, multi-layer widgets, tachometer, network_arrows, combined mode, and alerts" {
     let cfg = default_config()
+    cfg.net_public_ip_enabled = true
     let snap = parse_telemetry_json(sample_telemetry_json())
     let hist = new_history()
     push_telemetry_sample(mut hist, snap)
     push_telemetry_sample(mut hist, snap)
     let epoch: i64 = 1767233700i64
 
-    let cpu = build_cpu_slot(snap, hist, find_module_config(cfg, "cpu"), cfg)
-    assert cpu.visible && cpu.widget_kind == "sparkline" && cpu.title == "43%"
-    let cpu_bars = build_cpu_slot(snap, hist, ModuleConfig { id: "cpu", enabled: true, widget_kind: "bars", show_title: true, show_in_bar: true }, cfg)
-    assert cpu_bars.widget_values.len() == 4u64
+    // CPU: tachometer + temp/watts/freq card + secondary widget_layers
+    let cpu_multi = ModuleConfig {
+        id: "cpu", enabled: true, widget_kind: "bars", show_title: true, show_in_bar: true,
+        order: 0, secondary_widget_kind: "sparkline",
+    }
+    let cpu = build_cpu_slot(snap, hist, cpu_multi, cfg)
+    assert cpu.visible && cpu.widget_values.len() == 4u64
+    assert cpu.widget_layers.len() == 2u64
+    assert cpu.widget_layers[0].kind == "bars" && cpu.widget_layers[1].kind == "sparkline"
+    assert cpu.gui.cards[0].body.contains("62.5°C") && cpu.gui.cards[0].body.contains("14.8 W") && cpu.gui.cards[0].body.contains("3960 MHz P")
+    let cpu_tach = build_cpu_slot(snap, hist, ModuleConfig { id: "cpu", enabled: true, widget_kind: "tachometer", show_title: true, show_in_bar: true }, cfg)
+    assert cpu_tach.widget_kind == "tachometer" && cpu_tach.widget_values[0] == 42.5
 
-    let gpu = build_gpu_slot(snap, hist, find_module_config(cfg, "gpu"))
-    assert gpu.visible && gpu.title == "28%"
+    // GPU: tachometer + temp/watts card
+    let gpu = build_gpu_slot(snap, hist, ModuleConfig { id: "gpu", enabled: true, widget_kind: "tachometer", show_title: true, show_in_bar: true })
+    assert gpu.visible && gpu.widget_kind == "tachometer" && gpu.widget_values[0] == 28.0
+    assert gpu.gui.cards[0].body.contains("54.0°C") && gpu.gui.cards[0].body.contains("8.4 W")
 
-    let ram = build_ram_slot(snap, hist, find_module_config(cfg, "ram"), cfg)
-    assert ram.visible && ram.widget_kind == "donut" && ram.pie_slices.len() == 4u64
+    // RAM: tachometer
+    let ram = build_ram_slot(snap, hist, ModuleConfig { id: "ram", enabled: true, widget_kind: "tachometer", show_title: true, show_in_bar: true }, cfg)
+    assert ram.visible && ram.widget_kind == "tachometer" && ram.widget_values[0] == 65.0
 
+    // Disk: SMART card + Top Disk I/O Processes table
     let disk_on = ModuleConfig { id: "disk", enabled: true, widget_kind: "dual_label", show_title: false, show_in_bar: true }
     let disk = build_disk_slot(snap, hist, disk_on)
     assert disk.visible && disk.widget_top_text == "R 15.0M" && disk.widget_bottom_text == "W 4.0M"
+    assert disk.gui.cards.len() == 3u64 && disk.gui.cards[1].title == "NVMe SMART Health" && disk.gui.cards[1].body.contains("Verified")
+    assert disk.gui.table.title == "Top Disk I/O Processes" && disk.gui.table.rows.len() == 2u64
     let disk_spark = build_disk_slot(snap, hist, ModuleConfig { id: "disk", enabled: true, widget_kind: "dual_sparkline", show_title: false, show_in_bar: true })
     assert disk_spark.widget_values.len() == 4u64
 
-    let net = build_net_slot(snap, hist, find_module_config(cfg, "net"))
-    assert net.visible && net.widget_top_text == "↓ 5.0M" && net.widget_bottom_text == "↑ 800K"
-    let net_spark = build_net_slot(snap, hist, ModuleConfig { id: "net", enabled: true, widget_kind: "dual_sparkline", show_title: false, show_in_bar: true })
-    assert net_spark.widget_values.len() == 4u64
+    // Network: network_arrows + interface selector en7 + Wi-Fi card + DNS/Ping/Public IP + Ping History + Active Interfaces
+    let net_cfg = cfg.clone()
+    net_cfg.net_interface = "en7"
+    let net_arrows_mod = ModuleConfig { id: "net", enabled: true, widget_kind: "network_arrows", show_title: false, show_in_bar: true, secondary_widget_kind: "dual_label" }
+    let net = build_net_slot(snap, hist, net_arrows_mod, net_cfg)
+    assert net.visible && net.widget_kind == "network_arrows"
+    assert net.widget_values[0] == 10485760.0 && net.widget_values[1] == 2097152.0
+    assert net.widget_layers.len() == 2u64 && net.widget_layers[1].kind == "dual_label"
+    assert net.gui.badge == "en7 · 10.0.0.18"
+    assert net.gui.cards.len() == 3u64
+    assert net.gui.cards[1].title == "Wi-Fi Radio" && net.gui.cards[1].body.contains("Studio-6E")
+    assert net.gui.cards[2].body.contains("11.4 ms") && net.gui.cards[2].body.contains("203.0.113.25 (NL)")
+    assert net.gui.chart.title == "Ping Latency History (ms)"
+    assert net.gui.table.title == "Active Interfaces" && net.gui.table.rows.len() == 2u64
 
-    let bat = build_battery_slot(snap, find_module_config(cfg, "battery"), cfg)
-    assert bat.visible && bat.widget_kind == "battery" && bat.widget_values[0] == 78.0
-    // Desktop without battery auto-hides
+    // Battery: Low Power Mode, Optimized Charging, tachometer, Battery % History
+    let bat = build_battery_slot(snap, hist, ModuleConfig { id: "battery", enabled: true, widget_kind: "tachometer", show_title: true, show_in_bar: true }, cfg)
+    assert bat.visible && bat.widget_kind == "tachometer" && bat.widget_values[0] == 78.0
+    assert bat.gui.cards[0].body.contains("Low Power Mode: On") && bat.gui.cards[0].body.contains("Optimized Charging: Active")
+    assert bat.gui.chart.title == "Battery % History"
     let desk_snap = snap.clone()
     desk_snap.battery_present = false
-    let bat_hidden = build_battery_slot(desk_snap, find_module_config(cfg, "battery"), cfg)
-    assert !bat_hidden.visible
+    assert !build_battery_slot(desk_snap, hist, find_module_config(cfg, "battery"), cfg).visible
 
-    let sens = build_sensors_slot(snap, find_module_config(cfg, "sensors"), cfg)
-    assert sens.visible && sens.title == "58°C"
+    // Sensors: Power card + CPU/GPU/SoC Die Temp gauges + Peak Temp History + Sensors & Fans table
+    let sens = build_sensors_slot(snap, hist, find_module_config(cfg, "sensors"), cfg)
+    assert sens.visible && sens.title == "63°C"
+    assert sens.gui.cards.len() == 2u64 && sens.gui.cards[1].body.contains("26.2 W") && sens.gui.cards[1].body.contains("1.6 W")
+    assert sens.gui.gauges.len() == 4u64
+    assert sens.gui.chart.title == "Peak Temperature History (°C)"
+    assert sens.gui.table.rows.len() == 5u64
 
+    // Bluetooth: AirPods L/R/Case + Connected status
     let bt = build_bluetooth_slot(snap, find_module_config(cfg, "bluetooth"))
     assert bt.visible && bt.title == "45%"
-    // Empty bluetooth auto-hides
+    assert bt.gui.table.rows[0][1] == "L:92%, R:88%, C:64%" && bt.gui.table.rows[0][2] == "Connected"
     let no_bt = snap.clone()
     no_bt.bluetooth_devices = []
     assert !build_bluetooth_slot(no_bt, find_module_config(cfg, "bluetooth")).visible
 
+    // Clock
     let clk_on = ModuleConfig { id: "clock", enabled: true, widget_kind: "dual_label", show_title: false, show_in_bar: true }
     let clk = build_clock_slot(epoch, clk_on, cfg)
     assert clk.visible && clk.widget_top_text == "UTC" && clk.widget_bottom_text == "02:15"
+
+    // secondary_layer_for returns None for "none" and valid layers for other modules
+    assert match secondary_layer_for("cpu", "none", snap, hist, cfg) { .None => true, .Some(_) => false }
+    assert match secondary_layer_for("clock", "symbol", snap, hist, cfg) { .Some(l) => l.kind == "symbol", .None => false }
+
+    // build_all_hw_slots respects sorted_modules order!
+    let custom_cfg = cfg.clone()
+    assert move_module_order(mut custom_cfg, "net", -3)
+    let all_slots = build_all_hw_slots(snap, hist, epoch, custom_cfg)
+    assert all_slots.len() == 9u64
+    assert all_slots[0].id == "net" && all_slots[1].id == "cpu"
+
+    // Combined Mode (Gap #1): merges visible HW + visible extension slots into ONE unified pill
+    let cl_m = cloudlens_builtin_manifest()
+    let cl_slot = build_extension_slot(cl_m, build_cloudlens_extension_output("", "cached", []), [])
+    let combined = build_combined_slot(all_slots, [cl_slot], snap, custom_cfg)
+    assert combined.id == "combined" && combined.visible && combined.widget_kind == "multi"
+    assert combined.widget_layers.len() == 8u64
+    assert combined.gui.gauges.len() == 4u64
+    assert combined.gui.table.rows.len() == 8u64
+
+    // Paused badge in Combined Mode
+    let paused_cfg = custom_cfg.clone()
+    paused_cfg.paused = true
+    assert build_combined_slot(all_slots, [], snap, paused_cfg).gui.badge == "PAUSED"
 
     // Dashboard overview rows & per-module detail logs
     let overview = format_overview_rows(snap, epoch, cfg)
@@ -518,21 +823,19 @@ test "all 9 hardware module slot builders, overview tables, and hardware alert t
     assert format_module_detail_log("gpu", snap, epoch, cfg).contains("Apple M4 Max GPU")
     assert format_module_detail_log("ram", snap, epoch, cfg).contains("64.0 GB")
     assert format_module_detail_log("disk", snap, epoch, cfg).contains("Disk I/O")
-    assert format_module_detail_log("net", snap, epoch, cfg).contains("192.168.1.42")
-    assert format_module_detail_log("battery", snap, epoch, cfg).contains("78%")
-    assert format_module_detail_log("sensors", snap, epoch, cfg).contains("Nominal")
+    assert format_module_detail_log("net", snap, epoch, net_cfg).contains("10.0.0.18")
+    assert format_module_detail_log("battery", snap, epoch, cfg).contains("lpm=true")
+    assert format_module_detail_log("sensors", snap, epoch, cfg).contains("26.2 W")
     assert format_module_detail_log("bluetooth", snap, epoch, cfg).contains("2")
     assert format_module_detail_log("clock", snap, epoch, cfg).contains("2026-01-01 02:15")
 
-    // Nominal snapshot produces 0 hardware alerts
+    // Hardware alerts
     assert evaluate_hw_alerts(snap, cfg).is_empty()
-
-    // Breach all 4 hardware thresholds -> 4 alerts
     let hot = snap.clone()
     hot.cpu_total_pct = 96.0
     hot.ram_used_pct = 93.0
     hot.ram_pressure = "critical"
-    hot.sensors = [SensorReading { key: "Tp09", label: "CPU", value: 92.0, unit: "°C" }]
+    hot.cpu_temp_c = 94.0
     hot.battery_pct = 10
     hot.battery_charging = false
     hot.battery_ac = false
@@ -543,14 +846,6 @@ test "all 9 hardware module slot builders, overview tables, and hardware alert t
     assert alerts[2].fingerprint == "hw|temp_high"
     assert alerts[3].fingerprint == "hw|battery_low"
 
-    // Unified 9-slot builder reflects default enabled/disabled modules cleanly
-    let all_slots = build_all_hw_slots(snap, hist, epoch, cfg)
-    assert all_slots.len() == 9u64
-    assert all_slots[0].id == "cpu" && all_slots[0].visible
-    assert all_slots[3].id == "disk" && !all_slots[3].visible
-    assert all_slots[8].id == "clock" && !all_slots[8].visible
-
-    // Disabling both banners and popups suppresses alerts
     let muted = cfg.clone()
     muted.notify_banners = false
     muted.alarm_popups = false

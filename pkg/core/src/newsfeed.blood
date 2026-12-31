@@ -1,0 +1,534 @@
+namespace blood_stats_core
+
+// Built-in configurable RSS 2.0 / Atom XML / JSON Feed (`bloodstats.extension.v1`) extension.
+// Strictly `caps: []` — zero I/O, zero `unsafe`.
+
+/// Single parsed headline item from an RSS 2.0, Atom XML, or JSON Feed document.
+@derive(std.Json, Eq)
+pub struct NewsItem {
+    pub title: str = ""
+    pub link: str = ""
+    pub published: str = ""
+}
+
+@derive(std.Json)
+struct JsonFeedItemDto {
+    title: str = ""
+    summary: str = ""
+    content_text: str = ""
+    url: str = ""
+    external_url: str = ""
+    date_published: str = ""
+    date_modified: str = ""
+}
+
+@derive(std.Json)
+struct JsonFeedDto {
+    items: Vec<JsonFeedItemDto> = []
+}
+
+/// Built-in manifest for the configurable `newsfeed` extension (RSS 2.0, Atom, JSON Feed).
+pub fn newsfeed_builtin_manifest() -> ExtManifest {
+    ExtManifest {
+        api_version: EXTENSION_API_VERSION,
+        id: "newsfeed",
+        name: "News Feed",
+        version: "0.2.0",
+        author: "BloodStats",
+        description: "Configurable RSS 2.0, Atom XML, or JSON Feed headlines directly in the menu bar",
+        enabled: true,
+        poll_interval_s: 300,
+        command: "",
+        args: [],
+        action_command: "",
+        action_args: [],
+        popover_width: 480,
+        popover_height: 560,
+        widget_defaults: ExtWidgetDefaults {
+            kind: "dot",
+            symbol: "newspaper.fill",
+            allow_style_override: true,
+        },
+        config_schema: [
+            ExtConfigField {
+                key: "feed_url",
+                label: "Feed URL",
+                field_type: "string",
+                default_value: "https://hnrss.org/frontpage",
+                options: [],
+                description: "RSS 2.0, Atom XML, or JSON Feed URL to poll",
+            },
+            ExtConfigField {
+                key: "feed_name",
+                label: "Feed Name",
+                field_type: "string",
+                default_value: "News",
+                options: [],
+                description: "Short label shown in menu bar & popover",
+            },
+            ExtConfigField {
+                key: "max_items",
+                label: "Max Headlines",
+                field_type: "int",
+                default_value: "12",
+                options: [],
+                description: "Maximum headlines to display (1-25)",
+            },
+            ExtConfigField {
+                key: "widget_style",
+                label: "Menu Bar Widget",
+                field_type: "select",
+                default_value: "dot",
+                options: ["dot", "dual_label", "symbol"],
+                description: "How this feed renders in the menu bar",
+            },
+            ExtConfigField {
+                key: "notify_new",
+                label: "Notify on New Headline",
+                field_type: "bool",
+                default_value: "false",
+                options: [],
+                description: "Post a macOS Notification banner when a new top headline arrives",
+            },
+        ],
+        builtin: true,
+    }
+}
+
+// MARK: - Pure XML/CDATA & Entity Helpers
+
+fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+fn find_bytes_ci(hb: Vec<u8>, needle: str, start: u64) -> i64 {
+    let nb = std.bytes.of_str(needle)
+    if nb.len() == 0u64 || nb.len() > hb.len() || start > hb.len() - nb.len() {
+        return -1
+    }
+    let last = hb.len() - nb.len()
+    let i = start
+    while i <= last {
+        let j: u64 = 0u64
+        let matched = true
+        while j < nb.len() {
+            if ascii_lower_byte(hb[i + j]) != ascii_lower_byte(nb[j]) {
+                matched = false
+                break
+            }
+            j = j + 1u64
+        }
+        if matched {
+            return i.to_i64()
+        }
+        i = i + 1u64
+    }
+    -1
+}
+
+fn slice_bytes_str(bs: Vec<u8>, start: u64, end: u64) -> str {
+    if start >= end || end > bs.len() {
+        return ""
+    }
+    let decoded: Option<str> = try {
+        .Some(bs.slice(start, end).to_str()?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+    match decoded {
+        .Some(text) => text,
+        .None => "",
+    }
+}
+
+fn strip_cdata(raw: str) -> str {
+    let s = raw.trim().clone()
+    let bs = std.bytes.of_str(s)
+    let open_idx = find_bytes_ci(bs, "<![cdata[", 0u64)
+    if open_idx >= 0 {
+        let body_start = open_idx.to_u64() + 9u64
+        let close_idx = find_bytes_ci(bs, "]]>", body_start)
+        if close_idx >= 0 {
+            let before = slice_bytes_str(bs, 0u64, open_idx.to_u64())
+            let inner = slice_bytes_str(bs, body_start, close_idx.to_u64())
+            let after = slice_bytes_str(bs, close_idx.to_u64() + 3u64, bs.len())
+            return "${before}${inner}${after}".trim().clone()
+        }
+    }
+    s
+}
+
+fn unescape_xml_entities(raw: str) -> str {
+    let s = raw.replace("&lt;", "<")
+    s = s.replace("&gt;", ">")
+    s = s.replace("&quot;", "\"")
+    s = s.replace("&#39;", "'")
+    s = s.replace("&apos;", "'")
+    s = s.replace("&amp;", "&")
+    s
+}
+
+fn clean_feed_text(raw: str) -> str {
+    let stripped = strip_cdata(raw)
+    let unesc = unescape_xml_entities(stripped)
+    unesc.replace("\r", " ").replace("\n", " ").replace("\t", " ").trim().clone()
+}
+
+fn is_tag_delim(b: u8) -> bool {
+    b == 62u8 || b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 || b == 47u8
+}
+
+fn find_open_tag(bs: Vec<u8>, tag: str, start: u64) -> i64 {
+    let needle = "<${tag}"
+    let nlen = std.bytes.of_str(needle).len()
+    let pos = start
+    while pos < bs.len() {
+        let idx = find_bytes_ci(bs, needle, pos)
+        if idx < 0 {
+            return -1
+        }
+        let after = idx.to_u64() + nlen
+        if after < bs.len() && is_tag_delim(bs[after]) {
+            return idx
+        }
+        pos = idx.to_u64() + 1u64
+    }
+    -1
+}
+
+fn find_char_byte(bs: Vec<u8>, target: u8, start: u64) -> i64 {
+    let i = start
+    while i < bs.len() {
+        if bs[i] == target {
+            return i.to_i64()
+        }
+        i = i + 1u64
+    }
+    -1
+}
+
+fn extract_xml_tag(block: str, tag: str) -> str {
+    let bs = std.bytes.of_str(block)
+    let open_idx = find_open_tag(bs, tag, 0u64)
+    if open_idx < 0 {
+        return ""
+    }
+    let gt_idx = find_char_byte(bs, 62u8, open_idx.to_u64())
+    if gt_idx < 0 {
+        return ""
+    }
+    let gt = gt_idx.to_u64()
+    if gt > 0u64 && bs[gt - 1u64] == 47u8 {
+        return ""
+    }
+    let content_start = gt + 1u64
+    let close_idx = find_bytes_ci(bs, "</${tag}", content_start)
+    if close_idx < 0 {
+        return ""
+    }
+    clean_feed_text(slice_bytes_str(bs, content_start, close_idx.to_u64()))
+}
+
+fn extract_attr_value(tag_text: str, attr_name: str) -> str {
+    let bs = std.bytes.of_str(tag_text)
+    let needle = "${attr_name}="
+    let idx = find_bytes_ci(bs, needle, 0u64)
+    if idx < 0 {
+        return ""
+    }
+    let pos = idx.to_u64() + std.bytes.of_str(needle).len()
+    while pos < bs.len() && (bs[pos] == 32u8 || bs[pos] == 9u8) {
+        pos = pos + 1u64
+    }
+    if pos >= bs.len() {
+        return ""
+    }
+    let quote = bs[pos]
+    if quote == 34u8 || quote == 39u8 {
+        let start = pos + 1u64
+        let end_idx = find_char_byte(bs, quote, start)
+        if end_idx < 0 {
+            return ""
+        }
+        return clean_feed_text(slice_bytes_str(bs, start, end_idx.to_u64()))
+    }
+    let end = pos
+    while end < bs.len() && bs[end] != 32u8 && bs[end] != 62u8 && bs[end] != 47u8 {
+        end = end + 1u64
+    }
+    clean_feed_text(slice_bytes_str(bs, pos, end))
+}
+
+fn extract_atom_link(block: str) -> str {
+    let bs = std.bytes.of_str(block)
+    let pos: u64 = 0u64
+    let fallback = ""
+    while pos < bs.len() {
+        let open_idx = find_open_tag(bs, "link", pos)
+        if open_idx < 0 {
+            break
+        }
+        let gt_idx = find_char_byte(bs, 62u8, open_idx.to_u64())
+        if gt_idx < 0 {
+            break
+        }
+        let tag_str = slice_bytes_str(bs, open_idx.to_u64(), gt_idx.to_u64() + 1u64)
+        let href = extract_attr_value(tag_str, "href")
+        if !href.is_empty() {
+            let rel = extract_attr_value(tag_str, "rel").lower()
+            if rel.is_empty() || rel == "alternate" {
+                return href
+            }
+            if fallback.is_empty() {
+                fallback = href
+            }
+        }
+        pos = gt_idx.to_u64() + 1u64
+    }
+    if !fallback.is_empty() {
+        return fallback
+    }
+    extract_xml_tag(block, "link")
+}
+
+fn push_news_item(mut items: Vec<NewsItem>, title: str, link: str, pub_date: str) {
+    if !title.is_empty() || !link.is_empty() {
+        items.push(NewsItem {
+            title: if title.is_empty() { link.clone() } else { title.clone() },
+            link: link.clone(),
+            published: pub_date.clone(),
+        })
+    }
+}
+
+fn parse_xml_feed_blocks(raw: str, item_tag: str, is_atom: bool, max_items: u64) -> Vec<NewsItem> {
+    let items: Vec<NewsItem> = []
+    let bs = std.bytes.of_str(raw)
+    let close_needle = "</${item_tag}"
+    let pos: u64 = 0u64
+    while pos < bs.len() && items.len() < max_items {
+        let open_idx = find_open_tag(bs, item_tag, pos)
+        if open_idx < 0 {
+            break
+        }
+        let gt_idx = find_char_byte(bs, 62u8, open_idx.to_u64())
+        if gt_idx < 0 {
+            break
+        }
+        let close_idx = find_bytes_ci(bs, close_needle, gt_idx.to_u64() + 1u64)
+        if close_idx < 0 {
+            break
+        }
+        let block = slice_bytes_str(bs, gt_idx.to_u64() + 1u64, close_idx.to_u64())
+        let title = extract_xml_tag(block, "title")
+        let link = if is_atom { extract_atom_link(block) } else { extract_xml_tag(block, "link") }
+        let pub_date = if is_atom {
+            let p = extract_xml_tag(block, "published")
+            if p.is_empty() { extract_xml_tag(block, "updated") } else { p }
+        } else {
+            let p = extract_xml_tag(block, "pubdate")
+            if p.is_empty() { extract_xml_tag(block, "dc:date") } else { p }
+        }
+        push_news_item(mut items, title, link, pub_date)
+        pos = close_idx.to_u64() + std.bytes.of_str(close_needle).len()
+    }
+    items
+}
+
+fn parse_json_feed(raw: str, max_items: u64) -> Vec<NewsItem> {
+    let items: Vec<NewsItem> = []
+    let body = extract_json_object(raw)
+    if body.is_empty() {
+        return items
+    }
+    let dto = try {
+        std.json.decode<JsonFeedDto>(body)?
+    } catch {
+        std.json.Bad { .. } => return items,
+    }
+    for it in dto.items {
+        if items.len() >= max_items {
+            break
+        }
+        let title = if !it.title.trim().is_empty() {
+            clean_feed_text(it.title)
+        } else if !it.summary.trim().is_empty() {
+            clean_feed_text(it.summary)
+        } else {
+            clean_feed_text(it.content_text)
+        }
+        let link = if !it.url.trim().is_empty() { it.url.trim().clone() } else { it.external_url.trim().clone() }
+        let pub_date = if !it.date_published.trim().is_empty() {
+            it.date_published.trim().clone()
+        } else {
+            it.date_modified.trim().clone()
+        }
+        push_news_item(mut items, title, link, pub_date)
+    }
+    items
+}
+
+/// Parse RSS 2.0 (`<item>`), Atom XML (`<entry>`), or JSON Feed v1/v1.1 into up to `max_items` headlines.
+pub fn parse_feed_items(raw: str, max_items: u64) -> Vec<NewsItem> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() || max_items == 0u64 {
+        return []
+    }
+    if trimmed.starts_with("{") {
+        return parse_json_feed(trimmed, max_items)
+    }
+    let rss = parse_xml_feed_blocks(trimmed, "item", false, max_items)
+    if !rss.is_empty() {
+        return rss
+    }
+    parse_xml_feed_blocks(trimmed, "entry", true, max_items)
+}
+
+fn parse_news_max_items(cfg_entries: Vec<ExtConfigEntry>) -> u64 {
+    let raw = ext_config_get(cfg_entries, "max_items", "12").trim().clone()
+    let parsed = try {
+        std.text.parse_i64(raw)?
+    } catch {
+        std.Malformed { .. } => 12,
+        std.Overflow { .. } => 12,
+    }
+    if parsed < 1 {
+        1u64
+    } else if parsed > 25 {
+        25u64
+    } else {
+        parsed.to_u64()
+    }
+}
+
+fn newsfeed_error_output(feed_name: str, feed_url: str, err_msg: str) -> ExtPollOutput {
+    let reason = if err_msg.trim().is_empty() { "Failed fetching feed" } else { err_msg.trim().clone() }
+    ExtPollOutput {
+        api_version: EXTENSION_API_VERSION,
+        ok: false,
+        error: reason.clone(),
+        widget: ExtWidgetSpec {
+            kind: "dot",
+            symbol: "newspaper.fill",
+            title: "${feed_name} · Err",
+            tooltip: "${feed_name} (${feed_url}) — ${reason}",
+            top_text: truncate_utf8(feed_name, 10u64),
+            bottom_text: "ERR",
+            color: COLOR_RED,
+        },
+        gui: ExtGuiSpec {
+            title: feed_name.clone(),
+            badge: "FETCH ERROR",
+            badge_color: COLOR_RED,
+            cards: [
+                ExtCardSpec {
+                    title: "Feed Error",
+                    body: "URL: ${feed_url}\n${reason}",
+                },
+            ],
+            actions: [
+                ExtActionSpec { id: "refresh", label: "Refresh Feed" },
+            ],
+        },
+    }
+}
+
+/// Build a `bloodstats.extension.v1` output from a fetched feed body and return `(output, new_top_title)`.
+pub fn build_newsfeed_extension_output(
+    raw_feed: str,
+    ok: bool,
+    err_msg: str,
+    prev_top_title: str,
+    cfg_entries: Vec<ExtConfigEntry>
+) -> (ExtPollOutput, str) {
+    let feed_url = ext_config_get(cfg_entries, "feed_url", "https://hnrss.org/frontpage")
+    let feed_name_raw = ext_config_get(cfg_entries, "feed_name", "News").trim().clone()
+    let feed_name = if feed_name_raw.is_empty() { "News" } else { feed_name_raw }
+    let max_n = parse_news_max_items(cfg_entries)
+    let style = normalize_widget_kind(ext_config_get(cfg_entries, "widget_style", "dot"), "dot")
+    let notify_new = ext_config_get(cfg_entries, "notify_new", "false").trim().lower() == "true"
+
+    if !ok {
+        return (newsfeed_error_output(feed_name, feed_url, err_msg), prev_top_title.clone())
+    }
+
+    let items = parse_feed_items(raw_feed, max_n)
+    let new_top = if items.is_empty() { "" } else { items[0].title.clone() }
+    let prev_clean = prev_top_title.trim().clone()
+    let has_new = !new_top.is_empty() && !prev_clean.is_empty() && new_top != prev_clean
+
+    let rows: Vec<Vec<str>> = []
+    let actions: Vec<ExtActionSpec> = []
+    let idx: u64 = 0u64
+    let open_count: u64 = 0u64
+    while idx < items.len() {
+        let it = items[idx]
+        let num = idx + 1u64
+        rows.push(["${num}", truncate_utf8(it.title, 54u64), truncate_utf8(it.published, 20u64)])
+        if open_count < 4u64 && !it.link.is_empty() {
+            actions.push(ExtActionSpec {
+                id: "open_${num}",
+                label: "Open #${num}",
+                open_url: it.link.clone(),
+            })
+            open_count = open_count + 1u64
+        }
+        idx = idx + 1u64
+    }
+    actions.push(ExtActionSpec { id: "refresh", label: "Refresh Feed" })
+
+    let alerts: Vec<ExtAlertItem> = []
+    if notify_new && has_new {
+        alerts.push(ExtAlertItem {
+            priority: 2,
+            fingerprint: "newsfeed|${feed_name}|${truncate_utf8(new_top, 48u64)}",
+            title: "${feed_name}: New Headline",
+            subtitle: truncate_utf8(feed_url, 48u64),
+            body: new_top.clone(),
+            sound: "Ping",
+            popup: false,
+        })
+    }
+
+    let col = if has_new { COLOR_AMBER } else if items.is_empty() { COLOR_SLATE } else { COLOR_CYAN }
+    let badge = if has_new { "NEW · ${items.len()} ITEMS" } else { "${items.len()} ITEMS" }
+    let title_txt = if has_new { "${feed_name} · ${items.len()}*" } else { "${feed_name} · ${items.len()}" }
+    let top_preview = if new_top.is_empty() { "No headlines parsed." } else { "Latest: ${truncate_utf8(new_top, 72u64)}" }
+    let tip = if new_top.is_empty() { "${feed_name} — 0 headlines" } else { "${feed_name} (${items.len()}) — ${truncate_utf8(new_top, 72u64)}" }
+
+    let out = ExtPollOutput {
+        api_version: EXTENSION_API_VERSION,
+        ok: true,
+        error: "",
+        widget: ExtWidgetSpec {
+            kind: style,
+            symbol: "newspaper.fill",
+            title: title_txt,
+            tooltip: tip,
+            top_text: truncate_utf8(feed_name, 10u64),
+            bottom_text: if has_new { "NEW ${items.len()}" } else { "${items.len()}" },
+            color: col.clone(),
+            color2: COLOR_CYAN,
+        },
+        gui: ExtGuiSpec {
+            title: feed_name.clone(),
+            badge: badge,
+            badge_color: col,
+            cards: [
+                ExtCardSpec {
+                    title: "Feed Summary",
+                    body: "URL: ${feed_url}\nHeadlines: ${items.len()} (limit ${max_n})\n${top_preview}",
+                },
+            ],
+            table: ExtTableSpec {
+                title: "Headlines",
+                columns: ["#", "Headline", "Published"],
+                rows: rows,
+            },
+            actions: actions,
+        },
+        alerts: alerts,
+    }
+    let tracked_top = if new_top.is_empty() { prev_top_title.clone() } else { new_top }
+    (out, tracked_top)
+}

@@ -1,6 +1,6 @@
 namespace blood_stats_core
 
-// Native macOS hardware telemetry JSON decoder (matching BloodSwiftKit/Telemetry.swift)
+// Native macOS hardware telemetry JSON decoder (matching BloodSwiftKit v0.16.0 Telemetry.swift)
 // and pure-Blood world clock formatters (`caps: []`, zero I/O).
 
 @derive(std.Json, Eq)
@@ -9,6 +9,7 @@ pub struct TopProcess {
     pub name: str = ""
     pub cpu_pct: f64 = 0.0
     pub mem_mb: f64 = 0.0
+    pub disk_bps: f64 = 0.0
 }
 
 @derive(std.Json, Eq)
@@ -23,10 +24,24 @@ pub struct DiskVolume {
 }
 
 @derive(std.Json, Eq)
+pub struct NetInterfaceItem {
+    pub name: str = ""
+    pub ip: str = ""
+    pub rx_bps: f64 = 0.0
+    pub tx_bps: f64 = 0.0
+    pub is_wifi: bool = false
+    pub up: bool = false
+}
+
+@derive(std.Json, Eq)
 pub struct BluetoothDevice {
     pub name: str = ""
     pub battery_pct: i64 = 0
     pub transport: str = ""
+    pub battery_left: i64 = -1
+    pub battery_right: i64 = -1
+    pub battery_case: i64 = -1
+    pub connected: bool = true
 }
 
 @derive(std.Json, Eq)
@@ -37,7 +52,7 @@ pub struct SensorReading {
     pub unit: str = ""
 }
 
-/// Complete snapshot decoded from `blood_swift_kit.sys_telemetry_json()`.
+/// Complete snapshot decoded from `blood_swift_kit.sys_telemetry_json()` (v0.16.0).
 @derive(std.Json, Eq)
 pub struct SystemTelemetry {
     pub host_name: str = ""
@@ -58,6 +73,10 @@ pub struct SystemTelemetry {
     pub load_1: f64 = 0.0
     pub load_5: f64 = 0.0
     pub load_15: f64 = 0.0
+    pub cpu_temp_c: f64 = 0.0
+    pub cpu_watts: f64 = 0.0
+    pub p_core_freq_mhz: i64 = 0
+    pub e_core_freq_mhz: i64 = 0
 
     // GPU
     pub gpu_model: str = ""
@@ -66,6 +85,13 @@ pub struct SystemTelemetry {
     pub gpu_tiler_pct: f64 = 0.0
     pub gpu_mem_used_mb: f64 = 0.0
     pub gpu_mem_alloc_mb: f64 = 0.0
+    pub gpu_temp_c: f64 = 0.0
+    pub gpu_watts: f64 = 0.0
+
+    // SoC / Power
+    pub soc_temp_c: f64 = 0.0
+    pub ane_watts: f64 = 0.0
+    pub package_watts: f64 = 0.0
 
     // Memory
     pub ram_total_gb: f64 = 0.0
@@ -80,20 +106,36 @@ pub struct SystemTelemetry {
     pub swap_total_gb: f64 = 0.0
     pub ram_pressure: str = "normal"
 
-    // Disk
+    // Disk & NVMe SMART
     pub disk_read_bps: f64 = 0.0
     pub disk_write_bps: f64 = 0.0
     pub disk_total_read_gb: f64 = 0.0
     pub disk_total_write_gb: f64 = 0.0
     pub volumes: Vec<DiskVolume> = []
+    pub disk_smart_status: str = ""
+    pub disk_smart_wear_pct: i64 = -1
+    pub disk_smart_temp_c: i64 = 0
+    pub top_disk_procs: Vec<TopProcess> = []
 
-    // Network
+    // Network, Wi-Fi, DNS & Connectivity
     pub net_iface: str = ""
     pub net_local_ip: str = ""
     pub net_rx_bps: f64 = 0.0
     pub net_tx_bps: f64 = 0.0
     pub net_session_rx_mb: f64 = 0.0
     pub net_session_tx_mb: f64 = 0.0
+    pub net_interfaces: Vec<NetInterfaceItem> = []
+    pub wifi_ssid: str = ""
+    pub wifi_rssi: i64 = 0
+    pub wifi_noise: i64 = 0
+    pub wifi_tx_rate_mbps: f64 = 0.0
+    pub wifi_channel: i64 = 0
+    pub wifi_band: str = ""
+    pub net_dns_servers: Vec<str> = []
+    pub net_ping_ms: f64 = -1.0
+    pub net_online: bool = false
+    pub net_public_ip: str = ""
+    pub net_public_country: str = ""
 
     // Battery
     pub battery_present: bool = false
@@ -107,13 +149,16 @@ pub struct SystemTelemetry {
     pub battery_temp_c: f64 = 0.0
     pub battery_time_min: i64 = 0
     pub battery_adapter_watts: i64 = 0
+    pub battery_low_power_mode: bool = false
+    pub battery_optimized_charging: bool = false
+    pub battery_fully_charged: bool = false
 
     // Sensors & Fans
     pub thermal_state: str = "Nominal"
     pub sensors: Vec<SensorReading> = []
     pub fan_rpms: Vec<i64> = []
 
-    // Bluetooth HID Peripherals
+    // Bluetooth HID & Audio Peripherals
     pub bluetooth_devices: Vec<BluetoothDevice> = []
 
     // Top Processes
@@ -134,7 +179,7 @@ pub fn parse_telemetry_json(raw: str) -> SystemTelemetry {
     }
 }
 
-/// Return the highest temperature reading in °C across all thermal sensors (or battery temp fallback).
+/// Return the highest temperature reading in °C across die/thermal sensors (or battery temp fallback).
 pub fn max_temp_c(snap: SystemTelemetry) -> f64 {
     let peak = 0.0
     for s in snap.sensors {
@@ -143,10 +188,26 @@ pub fn max_temp_c(snap: SystemTelemetry) -> f64 {
             peak = s.value
         }
     }
+    if snap.cpu_temp_c > peak { peak = snap.cpu_temp_c }
+    if snap.gpu_temp_c > peak { peak = snap.gpu_temp_c }
+    if snap.soc_temp_c > peak { peak = snap.soc_temp_c }
     if peak <= 0.0 && snap.battery_present && snap.battery_temp_c > 0.0 {
         return snap.battery_temp_c
     }
     peak
+}
+
+/// Select the requested network interface (`"auto"` or empty uses aggregate snapshot counters).
+pub fn select_net_interface(snap: SystemTelemetry, wanted: str) -> (str, str, f64, f64) {
+    let w = wanted.trim().lower()
+    if !w.is_empty() && w != "auto" {
+        for iface in snap.net_interfaces {
+            if iface.name.trim().lower() == w {
+                return (iface.name.clone(), iface.ip.clone(), iface.rx_bps, iface.tx_bps)
+            }
+        }
+    }
+    (snap.net_iface.clone(), snap.net_local_ip.clone(), snap.net_rx_bps, snap.net_tx_bps)
 }
 
 /// Pick the primary mounted volume (prefers `/`, then first internal volume, then first volume).

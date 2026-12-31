@@ -1,6 +1,6 @@
 namespace blood_stats_core
 
-// Pure configuration model, JSON codec, and formatting helpers for BloodStats.
+// Pure configuration model, JSON codec, and formatting helpers for BloodStats v0.2.0.
 // Strictly `caps: []` — zero I/O, zero `unsafe`.
 
 pub const EXTENSION_API_VERSION: str = "bloodstats.extension.v1"
@@ -20,6 +20,8 @@ pub struct ModuleConfig {
     pub widget_kind: str = "sparkline"
     pub show_title: bool = true
     pub show_in_bar: bool = true
+    pub order: i64 = 0
+    pub secondary_widget_kind: str = "none"
 }
 
 /// World clock timezone entry (`offset_min` is east of UTC, e.g. -300 for UTC-5, +540 for UTC+9).
@@ -45,20 +47,24 @@ pub struct BloodStatsConfig {
     pub battery_low_pct: i64 = 15
     pub extensions_dir: str = ""
     pub disabled_extensions: Vec<str> = []
+    pub combined_mode: bool = false
+    pub net_interface: str = "auto"
+    pub net_public_ip_enabled: bool = false
+    pub paused: bool = false
 }
 
 /// Default built-in hardware modules (crisp out-of-the-box menu bar; disk & clock toggleable in Settings).
 pub fn default_modules() -> Vec<ModuleConfig> {
     [
-        ModuleConfig { id: "cpu", enabled: true, widget_kind: "sparkline", show_title: true, show_in_bar: true },
-        ModuleConfig { id: "gpu", enabled: true, widget_kind: "sparkline", show_title: true, show_in_bar: true },
-        ModuleConfig { id: "ram", enabled: true, widget_kind: "donut", show_title: true, show_in_bar: true },
-        ModuleConfig { id: "net", enabled: true, widget_kind: "dual_label", show_title: false, show_in_bar: true },
-        ModuleConfig { id: "disk", enabled: false, widget_kind: "dual_label", show_title: false, show_in_bar: false },
-        ModuleConfig { id: "battery", enabled: true, widget_kind: "battery", show_title: true, show_in_bar: true },
-        ModuleConfig { id: "sensors", enabled: true, widget_kind: "symbol", show_title: true, show_in_bar: true },
-        ModuleConfig { id: "bluetooth", enabled: true, widget_kind: "symbol", show_title: true, show_in_bar: true },
-        ModuleConfig { id: "clock", enabled: false, widget_kind: "dual_label", show_title: false, show_in_bar: false },
+        ModuleConfig { id: "cpu", enabled: true, widget_kind: "sparkline", show_title: true, show_in_bar: true, order: 0 },
+        ModuleConfig { id: "gpu", enabled: true, widget_kind: "sparkline", show_title: true, show_in_bar: true, order: 1 },
+        ModuleConfig { id: "ram", enabled: true, widget_kind: "donut", show_title: true, show_in_bar: true, order: 2 },
+        ModuleConfig { id: "net", enabled: true, widget_kind: "dual_label", show_title: false, show_in_bar: true, order: 3 },
+        ModuleConfig { id: "disk", enabled: false, widget_kind: "dual_label", show_title: false, show_in_bar: false, order: 4 },
+        ModuleConfig { id: "battery", enabled: true, widget_kind: "battery", show_title: true, show_in_bar: true, order: 5 },
+        ModuleConfig { id: "sensors", enabled: true, widget_kind: "symbol", show_title: true, show_in_bar: true, order: 6 },
+        ModuleConfig { id: "bluetooth", enabled: true, widget_kind: "symbol", show_title: true, show_in_bar: true, order: 7 },
+        ModuleConfig { id: "clock", enabled: false, widget_kind: "dual_label", show_title: false, show_in_bar: false, order: 8 },
     ]
 }
 
@@ -80,7 +86,7 @@ pub fn default_config() -> BloodStatsConfig {
     }
 }
 
-/// Normalize a menu-bar widget kind against the 9 BloodSwiftKit v0.15.0 widget kinds.
+/// Normalize a menu-bar widget kind against all 11 BloodSwiftKit v0.16.0 widget styles.
 pub fn normalize_widget_kind(raw: str, fallback: str) -> str {
     let k = raw.trim().lower()
     match k {
@@ -92,12 +98,23 @@ pub fn normalize_widget_kind(raw: str, fallback: str) -> str {
         | "dual_label"
         | "battery"
         | "dot"
-        | "symbol" => k,
+        | "symbol"
+        | "tachometer"
+        | "network_arrows" => k,
         _ => fallback.clone(),
     }
 }
 
-/// Map a widget kind name to a 0-based picker index for Settings UI.
+/// Normalize a secondary widget layer style (`"none"` or any supported Retina widget style).
+pub fn normalize_secondary_widget_kind(raw: str) -> str {
+    let k = raw.trim().lower()
+    if k.is_empty() || k == "none" {
+        return "none"
+    }
+    normalize_widget_kind(k, "none")
+}
+
+/// Map a widget kind name to a 0-based picker index for Settings UI (11 styles).
 pub fn widget_kind_index(kind: str) -> i64 {
     match kind.trim().lower() {
         "sparkline" => 0,
@@ -109,11 +126,13 @@ pub fn widget_kind_index(kind: str) -> i64 {
         "battery" => 6,
         "dot" => 7,
         "symbol" => 8,
+        "tachometer" => 9,
+        "network_arrows" => 10,
         _ => 0,
     }
 }
 
-/// Map a 0-based picker index back to a widget kind name.
+/// Map a 0-based picker index back to a widget kind name (11 styles).
 pub fn widget_kind_name(idx: i64) -> str {
     match idx {
         1 => "dual_sparkline",
@@ -124,8 +143,27 @@ pub fn widget_kind_name(idx: i64) -> str {
         6 => "battery",
         7 => "dot",
         8 => "symbol",
+        9 => "tachometer",
+        10 => "network_arrows",
         _ => "sparkline",
     }
+}
+
+/// Map a secondary widget style (`"none"` = 0, followed by all 11 widget styles) to a picker index.
+pub fn secondary_widget_index(kind: str) -> i64 {
+    let norm = normalize_secondary_widget_kind(kind)
+    if norm == "none" {
+        return 0
+    }
+    widget_kind_index(norm) + 1
+}
+
+/// Map a 0-based secondary widget picker index back to `"none"` or a widget style name.
+pub fn secondary_widget_name(idx: i64) -> str {
+    if idx <= 0 || idx > 11 {
+        return "none"
+    }
+    widget_kind_name(idx - 1)
 }
 
 /// Map a macOS system alarm sound name to a 0-based picker index.
@@ -168,6 +206,128 @@ pub fn find_module_config(cfg: BloodStatsConfig, module_id: str) -> ModuleConfig
         }
     }
     ModuleConfig { id: want }
+}
+
+/// Return modules sorted stably by ascending `order` (preserving existing order on ties).
+pub fn sorted_modules(mods: Vec<ModuleConfig>) -> Vec<ModuleConfig> {
+    let out: Vec<ModuleConfig> = []
+    for m in mods {
+        let item = m.clone()
+        let ins = out.len()
+        while ins > 0u64 && out[ins - 1u64].order > item.order {
+            ins = ins - 1u64
+        }
+        out.push(item)
+        let k = out.len() - 1u64
+        while k > ins {
+            let tmp = out[k - 1u64].clone()
+            out[k - 1u64] = out[k].clone()
+            out[k] = tmp
+            k = k - 1u64
+        }
+    }
+    out
+}
+
+/// Move `mod_id` up (`delta < 0`) or down (`delta > 0`) in menu-bar display order.
+pub fn move_module_order(mut cfg: BloodStatsConfig, mod_id: str, delta: i64) -> bool {
+    if delta == 0 {
+        return false
+    }
+    let want = mod_id.trim().lower()
+    let list = if cfg.modules.is_empty() { default_modules() } else { sorted_modules(cfg.modules) }
+    let pos: i64 = -1
+    let i: u64 = 0u64
+    while i < list.len() {
+        if list[i].id.trim().lower() == want {
+            pos = i.to_i64()
+            break
+        }
+        i = i + 1u64
+    }
+    if pos < 0 {
+        return false
+    }
+    let max_idx = list.len().to_i64() - 1
+    let raw_target = pos + delta
+    let target = if raw_target < 0 { 0 } else if raw_target > max_idx { max_idx } else { raw_target }
+    if target == pos {
+        return false
+    }
+    let moved = list[pos.to_u64()].clone()
+    let rebuilt: Vec<ModuleConfig> = []
+    let j: i64 = 0
+    while j <= max_idx {
+        if j != pos {
+            rebuilt.push(list[j.to_u64()].clone())
+        }
+        j = j + 1
+    }
+    let final_list: Vec<ModuleConfig> = []
+    let r: i64 = 0
+    let inserted = false
+    while r < rebuilt.len().to_i64() {
+        if r == target {
+            final_list.push(moved.clone())
+            inserted = true
+        }
+        final_list.push(rebuilt[r.to_u64()].clone())
+        r = r + 1
+    }
+    if !inserted {
+        final_list.push(moved)
+    }
+    let k: u64 = 0u64
+    while k < final_list.len() {
+        final_list[k].order = k.to_i64()
+        k = k + 1u64
+    }
+    cfg.modules = final_list
+    true
+}
+
+/// Add a new world clock timezone (`offset_min` clamped to `[-720, 840]`); returns `false` on empty/duplicate label.
+pub fn add_clock_zone(mut cfg: BloodStatsConfig, label: str, offset_min: i64) -> bool {
+    let clean = label.trim().clone()
+    if clean.is_empty() {
+        return false
+    }
+    let want = clean.lower()
+    for z in cfg.clock_zones {
+        if z.label.trim().lower() == want {
+            return false
+        }
+    }
+    let clamped = if offset_min < -720 {
+        -720
+    } else if offset_min > 840 {
+        840
+    } else {
+        offset_min
+    }
+    cfg.clock_zones.push(ClockZone { label: clean, offset_min: clamped })
+    true
+}
+
+/// Remove a world clock timezone by case-insensitive label; returns `true` if removed.
+pub fn remove_clock_zone(mut cfg: BloodStatsConfig, label: str) -> bool {
+    let want = label.trim().lower()
+    if want.is_empty() {
+        return false
+    }
+    let kept: Vec<ClockZone> = []
+    let removed = false
+    for z in cfg.clock_zones {
+        if z.label.trim().lower() == want {
+            removed = true
+        } else {
+            kept.push(z.clone())
+        }
+    }
+    if removed {
+        cfg.clock_zones = kept
+    }
+    removed
 }
 
 /// True if `ext_id` is recorded in `cfg.disabled_extensions`.
@@ -214,6 +374,7 @@ pub fn parse_config_json(raw: str) -> BloodStatsConfig {
         for m in cfg.modules {
             let item = m.clone()
             item.widget_kind = normalize_widget_kind(item.widget_kind, "sparkline")
+            item.secondary_widget_kind = normalize_secondary_widget_kind(item.secondary_widget_kind)
             normalized.push(item)
         }
         // Backfill any newly introduced default modules not present in older config files
@@ -235,6 +396,9 @@ pub fn parse_config_json(raw: str) -> BloodStatsConfig {
     }
     if cfg.poll_ms < 500 {
         cfg.poll_ms = 500
+    }
+    if cfg.net_interface.trim().is_empty() {
+        cfg.net_interface = "auto"
     }
     cfg
 }

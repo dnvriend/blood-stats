@@ -1,15 +1,17 @@
 # AGENTS.md — BloodStats
 
-Open-source (MIT) native macOS menu-bar hardware & extensible system monitor built 100% in pure **Blood `0.0.28`** using **Visual Blood** and **BloodSwiftKit `v0.15.0`**. Inspired by MIT-licensed `exelban/stats`.
+Open-source (MIT) native macOS menu-bar hardware & extensible system monitor built 100% in pure **Blood `0.0.28`** using **Visual Blood** and **BloodSwiftKit `v0.16.0`**. Inspired by MIT-licensed `exelban/stats`.
 
 ## Architecture
 
 - `pkg/core/` (`blood_stats_core`) — **strictly `caps: []`**, zero I/O, zero `unsafe`.
-  - `lib.blood` — configuration schema (`BloodStatsConfig`, `ModuleConfig`, `ClockZone`), JSON config codec, and number/rate/size/uptime/UTF-8 formatters.
-  - `telemetry.blood` — exact JSON decoder for `blood_swift_kit.sys_telemetry_json()` (`SystemTelemetry`, `TopProcess`, `DiskVolume`, `BluetoothDevice`, `SensorReading`) and pure-Blood world clock formatters.
+  - `lib.blood` — configuration schema (`BloodStatsConfig`, `ModuleConfig`, `ClockZone`), module ordering, secondary widget styles, JSON config codec, and number/rate/size/uptime/UTF-8 formatters.
+  - `telemetry.blood` — exact JSON decoder for `blood_swift_kit.sys_telemetry_json()` (`SystemTelemetry`, `TopProcess`, `DiskVolume`, `NetInterfaceItem`, `BluetoothDevice`, `SensorReading`) and pure-Blood world clock formatters.
   - `history.blood` — 30-sample rolling `TelemetryHistory` ring buffers and Swift Charts sparkline series builders.
   - `extension_api.blood` — full **`bloodstats.extension.v1`** manifest/poll/config engine plus the built-in flagship `plasma` GPU extension.
-  - `formatters.blood` — unified `BarSlotSpec` builders for all 9 built-in hardware modules (`cpu`, `gpu`, `ram`, `disk`, `net`, `battery`, `sensors`, `bluetooth`, `clock`) and extensions, plus dashboard overview tables and hardware threshold alerts.
+  - `newsfeed.blood` — pure-Blood RSS 2.0 / Atom XML / JSON Feed built-in `newsfeed` extension.
+  - `cloudlens.blood` — pure-Blood CloudLens Well-Architected `metrics.json` built-in `cloudlens` extension.
+  - `formatters.blood` — unified `BarSlotSpec` builders for all 9 built-in hardware modules (`cpu`, `gpu`, `ram`, `disk`, `net`, `battery`, `sensors`, `bluetooth`, `clock`), multi-layer stacking, Combined Mode, and extensions, plus dashboard overview tables and hardware threshold alerts.
   - `lib_tests.blood` — `blood test --guard` unit test suite with 100% coverage of exported functions.
 - `app.vbf.json` — Visual Blood declarative multi-slot menu-bar (`NSStatusItem`) + popover + Settings UI wired to `TStatusBarIcon`, `TMacTelemetry`, `TExtensionHost`, `TTimer`, and `TAlertNotifier`.
 - `docs/EXTENSION_API.md` & `examples/extensions/` — third-party developer documentation and starter kits for `bloodstats.extension.v1`.
