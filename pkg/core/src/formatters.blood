@@ -279,7 +279,7 @@ pub fn build_gpu_slot(
         id: "gpu",
         visible: mod_cfg.enabled && mod_cfg.show_in_bar,
         widget_kind: kind,
-        symbol: "gpu",
+        symbol: "display",
         title: if mod_cfg.show_title { "${pct_i}%" } else { "" },
         tooltip: "GPU ${fmt_fixed_1(pct)}% · Renderer ${fmt_fixed_1(snap.gpu_renderer_pct)}% · Tiler ${fmt_fixed_1(snap.gpu_tiler_pct)}%",
         widget_values: vals,

@@ -1209,3 +1209,207 @@ test "v0.3.0 Full Collapse Mode, independent enabled vs show_in_bar flags, hide_
     let ov_rows = format_overview_rows(snap, 1767233700i64, ov_cfg)
     assert ov_rows[1][1] == "dropdown"
 }
+
+test "v0.4.0 GPU SF Symbol fix, dynamic config discovery/save SDK, multi_select helpers, and CloudLens AWS config parser" {
+    // 1. GPU SF Symbol bug fix ("display" instead of invalid "gpu")
+    let snap = parse_telemetry_json(sample_telemetry_json())
+    let hist = new_history()
+    let gpu = build_gpu_slot(snap, hist, ModuleConfig { id: "gpu", enabled: true, widget_kind: "symbol", show_title: true, show_in_bar: true })
+    assert gpu.symbol == "display"
+
+    // 2. Extended manifest fields: config_command, config_args, save_config_args (100% backward compatible)
+    let ext_manifest_json = """
+{
+  "api_version": "bloodstats.extension.v1",
+  "id": "demo-cluster",
+  "name": "Demo Cluster Monitor",
+  "version": "0.4.0",
+  "command": "demo-cli",
+  "args": ["extension-poll"],
+  "config_command": "",
+  "config_args": ["extension-config"],
+  "save_config_args": ["extension-save-config"],
+  "config_schema": [
+    {
+      "key": "widget_style",
+      "label": "Widget Style",
+      "section": "Display",
+      "field_type": "select",
+      "default_value": "donut",
+      "options": ["donut|Donut Ring", "pie|Filled Pie", "dot"],
+      "description": "Menu bar style"
+    }
+  ]
+}
+"""
+    let m = match parse_ext_manifest(ext_manifest_json) {
+        .Some(v) => v,
+        .None => { assert false; ExtManifest {} },
+    }
+    assert m.config_args.len() == 1u64 && m.config_args[0] == "extension-config"
+    assert m.save_config_args.len() == 1u64 && m.save_config_args[0] == "extension-save-config"
+    assert effective_ext_config_command(m) == "demo-cli"
+    let m2 = m.clone()
+    m2.config_command = "demo-cfg-helper"
+    assert effective_ext_config_command(m2) == "demo-cfg-helper"
+
+    // validate_select_value supports "value|Display Label" options
+    let sel_ok = merge_ext_config(m.config_schema, "{\"widget_style\":\"pie\"}")
+    assert ext_config_get(sel_ok, "widget_style", "") == "pie"
+
+    // 3. ExtConfigDiscoveryOutput & ExtConfigSaveOutput decoders
+    let disc_raw = """
+preamble log line ignored
+{
+  "api_version": "bloodstats.extension.v1",
+  "ok": true,
+  "error": "",
+  "title": "Demo Cluster Configuration",
+  "summary": "Scanned 3 profiles & 2 clusters",
+  "fields": [
+    {
+      "key": "profiles",
+      "label": "Active Profiles",
+      "section": "Cloud Profiles",
+      "field_type": "multi_select",
+      "default_value": "",
+      "value": "prod-ro,dev-ro",
+      "options": [
+        "prod-ro|Production · prod-ro (eu-central-1)",
+        "dev-ro|Development · dev-ro (eu-central-1)",
+        "stage-ro|Staging · stage-ro (eu-west-1)"
+      ],
+      "description": "Select cloud profiles to monitor"
+    },
+    {
+      "key": "api_token",
+      "label": "API Token",
+      "section": "Auth",
+      "field_type": "secret",
+      "default_value": "",
+      "value": "",
+      "options": [],
+      "description": "Optional secret token"
+    },
+    {
+      "key": "region",
+      "label": "Region",
+      "section": "",
+      "field_type": "select",
+      "default_value": "eu-central-1",
+      "value": "",
+      "options": ["eu-central-1|Frankfurt (eu-central-1)", "us-east-1|Virginia (us-east-1)"],
+      "description": "Primary region"
+    }
+  ]
+}
+"""
+    let disc = parse_ext_config_discovery(disc_raw)
+    assert disc.ok && disc.title == "Demo Cluster Configuration" && disc.summary.contains("3 profiles")
+    assert disc.fields.len() == 3u64 && disc.fields[0].field_type == "multi_select"
+    assert !parse_ext_config_discovery("").ok
+    assert !parse_ext_config_discovery("{bad json").ok
+    assert !parse_ext_config_discovery("{\"api_version\":\"v99\",\"ok\":true}").ok
+
+    let save_ok = parse_ext_config_save("{\"api_version\":\"bloodstats.extension.v1\",\"ok\":true,\"message\":\"Saved 2 profiles\",\"error\":\"\"}")
+    assert save_ok.ok && save_ok.message == "Saved 2 profiles"
+    assert !parse_ext_config_save("").ok
+    assert !parse_ext_config_save("{bad").ok
+    assert !parse_ext_config_save("{\"api_version\":\"v99\",\"ok\":true}").ok
+
+    // 4. Option splitting, picker resolution, filtering, section collection & colon-safe action parsing
+    let (ov1, ol1) = split_config_option("prod-ro|Production · prod-ro")
+    assert ov1 == "prod-ro" && ol1 == "Production · prod-ro"
+    let (ov2, ol2) = split_config_option("plain-val")
+    assert ov2 == "plain-val" && ol2 == "plain-val"
+    let (ov3, ol3) = split_config_option("only-val|")
+    assert ov3 == "only-val" && ol3 == "only-val"
+
+    let opts: Vec<str> = ["eu-central-1|Frankfurt (eu-central-1)", "us-east-1|Virginia (us-east-1)"]
+    assert resolve_select_option_value(opts, "Virginia (us-east-1)") == "us-east-1"
+    assert resolve_select_option_value(opts, "eu-central-1") == "eu-central-1"
+    assert resolve_select_option_value(opts, "1") == "us-east-1"
+    assert resolve_select_option_value(opts, "custom") == "custom"
+
+    assert config_option_matches_filter("prod-ro|Production EU", "")
+    assert config_option_matches_filter("prod-ro|Production EU", "PRODUCTION")
+    assert config_option_matches_filter("prod-ro|Production EU", "prod-ro")
+    assert !config_option_matches_filter("prod-ro|Production EU", "staging")
+
+    let (ak, ao) = parse_key_opt_action("ext_cfg_toggle:eks_clusters:arn:aws:eks:eu-central-1:123456:cluster/prod", "ext_cfg_toggle:")
+    assert ak == "eks_clusters" && ao == "arn:aws:eks:eu-central-1:123456:cluster/prod"
+    let (ak2, ao2) = parse_key_opt_action("ext_cfg_toggle:only_key", "ext_cfg_toggle:")
+    assert ak2 == "only_key" && ao2 == ""
+    let (ak3, ao3) = parse_key_opt_action("other:x:y", "ext_cfg_toggle:")
+    assert ak3 == "" && ao3 == ""
+
+    let secs = collect_config_sections(disc.fields)
+    assert secs.len() == 3u64 && secs[0] == "Cloud Profiles" && secs[1] == "Auth" && secs[2] == "General"
+
+    // 5. Multi-select pure CSV helpers
+    assert multi_select_count("") == 0
+    assert multi_select_count("a, b, a, , c") == 3
+    assert multi_select_contains("prod-ro,dev-ro", "dev-ro")
+    assert !multi_select_contains("prod-ro,dev-ro", "stage-ro")
+    assert !multi_select_contains("prod-ro,dev-ro", "   ")
+
+    let t1 = multi_select_toggle("prod-ro,dev-ro", "stage-ro")
+    assert t1 == "prod-ro,dev-ro,stage-ro"
+    let t2 = multi_select_toggle(t1, "dev-ro")
+    assert t2 == "prod-ro,stage-ro"
+    assert multi_select_toggle("a,a", "") == "a"
+
+    let m_add = multi_select_set_many("prod-ro", ["prod-ro", "dev-ro", "stage-ro", ""], true)
+    assert m_add == "prod-ro,dev-ro,stage-ro"
+    let m_rem = multi_select_set_many(m_add, ["dev-ro", "missing"], false)
+    assert m_rem == "prod-ro,stage-ro"
+
+    // 6. merge_discovered_config_fields preserves live values, saved overrides, static fields & extra keys
+    let saved_entries: Vec<ExtConfigEntry> = [
+        ExtConfigEntry { key: "region", value: "us-east-1" },
+        ExtConfigEntry { key: "widget_style", value: "pie" },
+        ExtConfigEntry { key: "custom_extra", value: "keep-me" },
+    ]
+    let (m_fields, m_entries) = merge_discovered_config_fields(m.config_schema, disc, saved_entries)
+    assert m_fields.len() == 4u64
+    assert m_fields[0].key == "profiles" && m_fields[3].key == "widget_style"
+    assert ext_config_get(m_entries, "profiles", "") == "prod-ro,dev-ro"
+    assert ext_config_get(m_entries, "region", "") == "us-east-1"
+    assert ext_config_get(m_entries, "widget_style", "") == "pie"
+    assert ext_config_get(m_entries, "custom_extra", "") == "keep-me"
+
+    // Fallback to static_schema when discovery failed
+    let (fb_fields, fb_entries) = merge_discovered_config_fields(m.config_schema, ExtConfigDiscoveryOutput { ok: false }, saved_entries)
+    assert fb_fields.len() == 1u64 && ext_config_get(fb_entries, "widget_style", "") == "pie"
+
+    // 7. Pure ~/.aws/config profile parser + CloudLens dynamic config discovery
+    let raw_aws = """
+# comment
+[default]
+region = eu-central-1
+
+[sso-session my-sso]
+sso_region = eu-central-1
+
+[profile dev-sandbox]
+region = eu-central-1
+
+[profile prod-readonly]
+region = eu-west-1
+
+[profile dev-sandbox]
+region = eu-central-1
+"""
+    let profs = parse_aws_config_profiles_for_builtin(raw_aws)
+    assert profs.len() == 3u64 && profs[0] == "default" && profs[1] == "dev-sandbox" && profs[2] == "prod-readonly"
+
+    let cl_saved: Vec<ExtConfigEntry> = [ExtConfigEntry { key: "aws_profile", value: "custom-saved" }]
+    let cl_disc = build_cloudlens_config_discovery(raw_aws, cl_saved)
+    assert cl_disc.ok && cl_disc.summary.contains("3 AWS profile(s)")
+    assert cl_disc.fields[0].key == "aws_profile" && cl_disc.fields[0].field_type == "select"
+    assert cl_disc.fields[0].options.len() == 4u64 && cl_disc.fields[0].options[0] == "custom-saved"
+    assert cl_disc.fields[0].options[1] == "default"
+
+    let cl_empty = build_cloudlens_config_discovery("", [])
+    assert cl_empty.ok && cl_empty.fields[0].field_type == "text"
+}

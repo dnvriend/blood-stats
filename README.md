@@ -6,8 +6,14 @@ Inspired by the MIT-licensed [`exelban/stats`](https://github.com/exelban/stats)
 
 ---
 
-## Highlights (v0.3.0)
+## Highlights (v0.4.0)
 
+- **Dynamic Discovery-Populated Plugin Config GUI (`bloodstats.extension.v1` + `app.extra_panels`)**:
+  - Click **Config** on any plugin card in the Vertical Collapse dropdown, **Config…** in any extension popover header, **Configure Plugin…** on right-click, or **Open Plugin Config GUI…** in Extensions Manager to open a dedicated floating native macOS **Plugin Configuration Window (`580 × 740`)**.
+  - Supports **section-grouped cards** (`section`), **`multi_select`** native checklists with live **Search/Filter**, **Selected Only**, **Select Shown**, and **Clear**, **`secret`** masked fields, **`select`** pickers with `"value|Display Label"` formatting, **`bool`** switches, and **`text`/`number`** inputs — with a pinned zero-clipping footer (**Reset Defaults**, **Reveal JSON**, **Cancel**, **Save & Apply**).
+  - **100% Off-Thread Async Discovery & Save Callbacks**: extensions can declare `config_command` / `config_args` to scan local environments (cloud profiles, Kubernetes contexts, etc.) asynchronously on open/**Rescan**, and `save_config_args` to persist GUI selections back to their own native config files before triggering an immediate live re-poll.
+  - Built-in **CloudLens Stats** automatically scans `~/.aws/config` locally and populates its AWS Profile selector as a clickable dropdown.
+  - Fixed the macOS GPU popover/dropdown icon to use valid SF Symbol `"display"`.
 - **Full Collapse Mode (`collapse_mode`) — Notch-Friendly Single Menu-Bar Icon**:
   - Collapse **all enabled basic hardware stats + all enabled built-in & external extensions** into **one single compact top-right menu-bar icon** (`12%` / `!N` alert indicator / `||` paused), reclaiming horizontal menu-bar space on MacBook Pro notched displays.
   - Clicking the single icon opens a **scrollable vertical dropdown** listing every enabled basic stat (`CPU`, `GPU`, `Memory`, `Network`, `Disk`, `Battery`, `Sensors`, `Bluetooth`, `Clock`) and every enabled plugin/extension with live status badges, summary lines, quick action buttons, and inline **`Details ▸`** drill-in (with a **`← All Stats`** back button and 1-click **`Expand Bar`** / **`Collapse`** switching).
@@ -42,7 +48,7 @@ Inspired by the MIT-licensed [`exelban/stats`](https://github.com/exelban/stats)
   4. **`smtp_email` (SMTP & Email Checker)** — probes any configurable SMTP relay (`starttls`, `smtps`, or `plain`), measures handshake latency, parses TLS protocol/cipher & certificate expiry days via macOS LibreSSL, verifies domain MX / SPF / DMARC DNS records, and optionally checks IMAPS unread counts using runtime-only macOS Keychain or `BLOODSTATS_MAIL_PASS` credentials (never stored in config files).
 - **Open Extension Protocol (`bloodstats.extension.v1`)**:
   - Drop any executable extension (Blood, Bash, Python, Go, Rust, Node, Swift) into `~/.config/blood-stats/extensions/` — no recompilation needed.
-  - Auto-rendered **Extensions Config** UI generated dynamically from each manifest's `config_schema` (`bool`, `text`/`string`, `number`/`int`, `select`).
+  - Auto-rendered native floating **Plugin Config GUI** (`580 × 740`) generated dynamically from each manifest's `config_schema` and optional async `config_args` / `save_config_args` discovery & save callbacks (`bool`, `text`/`string`, `number`/`int`, `secret`, `select`, `multi_select`, `section`, `"value|Display Label"`).
   - Full developer guide and starter kits: **[docs/EXTENSION_API.md](docs/EXTENSION_API.md)**, [examples/extensions/uptime-demo](examples/extensions/uptime-demo), and [examples/extensions/blood-starter](examples/extensions/blood-starter).
 - **Native macOS Settings, Pause/Resume & Alerts**:
   - **Pause / Resume Sampling** from the Dashboard, any popover footer, any right-click menu, or Settings.
@@ -90,7 +96,7 @@ Then open **Extensions Config…** → **Reload Discovery** in BloodStats to see
 blood-stats/
 ├── workspace.blood                 # Blood 0.0.28 workspace (pkg/core)
 ├── Makefile                        # Fail-fast make pipeline & /Applications install
-├── app.vbf.json                    # 3-form Visual Blood v0.3.0 app (Full Collapse Mode + 100% async UI loop)
+├── app.vbf.json                    # 3-form Visual Blood v0.4.0 app (Dynamic Plugin Config GUI + Full Collapse Mode + 100% async UI loop)
 ├── pkg/core/                       # blood_stats_core (strictly caps: [], zero I/O, zero unsafe)
 │   └── src/
 │       ├── lib.blood               # Config schema, collapse_mode, independent bar-icon flags, ordering & formatters

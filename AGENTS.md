@@ -8,7 +8,7 @@ Open-source (MIT) native macOS menu-bar hardware & extensible system monitor bui
   - `lib.blood` — configuration schema (`BloodStatsConfig`, `ModuleConfig`, `ModuleFlags`, `ClockZone`), Full Collapse Mode (`collapse_mode`), independent `enabled` / `show_in_bar` & `hide_in_bar_extensions` helpers, module ordering, secondary widget styles, JSON config codec, and number/rate/size/uptime/UTF-8 formatters.
   - `telemetry.blood` — exact JSON decoder for `blood_swift_kit.sys_telemetry_json()` (`SystemTelemetry`, `TopProcess`, `DiskVolume`, `NetInterfaceItem`, `BluetoothDevice`, `SensorReading`) and pure-Blood world clock formatters.
   - `history.blood` — 30-sample rolling `TelemetryHistory` ring buffers and Swift Charts sparkline series builders.
-  - `extension_api.blood` — full **`bloodstats.extension.v1`** manifest/poll/config engine plus the built-in flagship `plasma` GPU extension.
+  - `extension_api.blood` — full **`bloodstats.extension.v1`** manifest/poll/config/dynamic-discovery/save-callback engine (`ExtConfigDiscoveryOutput`, `ExtConfigSaveOutput`, `multi_select_*`, `"value|Label"` option helpers, AWS config profile parser) plus the built-in flagship `plasma` GPU extension.
   - `newsfeed.blood` — pure-Blood RSS 2.0 / Atom XML / JSON Feed built-in `newsfeed` extension.
   - `cloudlens.blood` — pure-Blood CloudLens Well-Architected `metrics.json` built-in `cloudlens` extension.
   - `smtp_email.blood` — pure-Blood SMTP/STARTTLS/SMTPS, TLS certificate expiry, MX/SPF/DMARC DNS auth & optional IMAPS unread built-in `smtp_email` extension.

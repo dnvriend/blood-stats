@@ -22,14 +22,16 @@
     {
       "key": "widget_style",
       "label": "Menu Bar Widget",
+      "section": "Display",
       "field_type": "select",
       "default_value": "dot",
-      "options": ["dot", "symbol", "dual_label"],
+      "options": ["dot|Status Dot", "symbol|SF Symbol", "dual_label|Dual Label"],
       "description": "Menu-bar display style"
     },
     {
       "key": "label",
       "label": "Custom Label",
+      "section": "Display",
       "field_type": "text",
       "default_value": "READY",
       "options": [],

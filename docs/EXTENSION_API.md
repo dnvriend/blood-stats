@@ -47,6 +47,9 @@ Discovery rules:
   "args": [],
   "action_command": "./poll.sh",
   "action_args": [],
+  "config_command": "./poll.sh",
+  "config_args": ["--config"],
+  "save_config_args": ["--save-config"],
   "popover_width": 400,
   "popover_height": 420,
   "widget_defaults": {
@@ -58,14 +61,16 @@ Discovery rules:
     {
       "key": "widget_style",
       "label": "Menu Bar Widget",
+      "section": "Display",
       "field_type": "select",
       "default_value": "dual_label",
-      "options": ["dual_label", "dot", "symbol", "sparkline"],
+      "options": ["dual_label|Dual Label", "dot|Status Dot", "symbol|SF Symbol", "sparkline|Sparkline"],
       "description": "Choose how this extension renders in the macOS menu bar"
     },
     {
       "key": "warn_load",
       "label": "Load Warning Threshold",
+      "section": "Thresholds",
       "field_type": "number",
       "default_value": "4.0",
       "options": [],
@@ -74,6 +79,7 @@ Discovery rules:
     {
       "key": "show_users",
       "label": "Include Logged-In Users",
+      "section": "Display",
       "field_type": "bool",
       "default_value": "true",
       "options": [],
@@ -100,6 +106,9 @@ Discovery rules:
 | `args` | `string[]` | No | `[]` | Arguments passed to `command`. |
 | `action_command` | `string` | No | `""` | Executable invoked when the user clicks a custom popover action button. |
 | `action_args` | `string[]` | No | `[]` | Base arguments passed to `action_command` before `--action <action_id>`. |
+| `config_command` | `string` | No | `""` | Executable invoked for dynamic config discovery / save callbacks (defaults to `command` when blank). |
+| `config_args` | `string[]` | No | `[]` | Optional arguments invoked asynchronously off-thread when the user opens the Plugin Config GUI or clicks **Rescan**, emitting `ExtConfigDiscoveryOutput` JSON on stdout. |
+| `save_config_args` | `string[]` | No | `[]` | Optional arguments invoked asynchronously off-thread on **Save & Apply** (with `BLOODSTATS_CONFIG_JSON`), emitting `ExtConfigSaveOutput` JSON on stdout so the plugin can persist selections to its own native config file. |
 | `popover_width` | `int` | No | `440` | Popover width in points (minimum `260`). |
 | `popover_height` | `int` | No | `560` | Popover height in points (minimum `200`). |
 | `widget_defaults` | `object` | No | `{"kind":"symbol",...}` | Default menu-bar `kind`, SF `symbol`, and `allow_style_override`. |
@@ -107,18 +116,90 @@ Discovery rules:
 
 ---
 
-## 3. Declarative `config_schema` (Auto-Rendered Settings UI)
+## 3. Declarative `config_schema` & Dynamic Plugin Config GUI (v0.4.0)
 
-Every entry in `config_schema` automatically generates a native macOS control inside **BloodStats → Settings → Extensions → Configure**:
+Every built-in and external plugin can be configured inside BloodStats' native floating **Plugin Configuration Window** (`580 × 740`), opened via **Config** on any Vertical Collapse card, **Config…** in any extension popover header, **Configure Plugin…** on right-click, or **Open Plugin Config GUI…** in Extensions Manager.
 
-| `field_type` | Rendered Control | Example `default_value` | Notes |
+### 3.1 Supported `ExtConfigField` Properties & `field_type` Controls
+
+| Property | Type | Optional | Description |
+|---|---|---|---|
+| `key` | `string` | Required | Setting key persisted in `<id>.config.json` and passed inside `BLOODSTATS_CONFIG_JSON`. |
+| `label` | `string` | Required | Human-readable label rendered beside the native macOS control. |
+| `section` | `string` | Optional (`""`) | Section heading grouping related fields into native rounded cards (blank maps to `"General"`). |
+| `field_type` | `string` | Optional (`"text"`) | Control type (see table below). |
+| `default_value` | `string` | Optional (`""`) | Default string value used when no saved/discovered value exists or on **Reset Defaults**. |
+| `value` | `string` | Optional (`""`) | Current live value populated by dynamic discovery (`config_args`) so checkboxes and inputs pre-populate automatically. |
+| `options` | `string[]` | Optional (`[]`) | Choices for `"select"` or `"multi_select"`. Supports both plain `"value"` and `"value\|Display Label"` format! |
+| `description` | `string` | Optional (`""`) | Muted explanatory caption rendered beneath the control. |
+
+| `field_type` | Rendered Control | Example Value | Notes |
 |---|---|---|---|
 | `"bool"` | Native macOS Toggle switch | `"true"` or `"false"` | Saved & passed as `"true"` / `"false"`. |
-| `"text"` / `"string"` | Text field | `"https://status.example.com"` | Arbitrary UTF-8 string. |
+| `"text"` / `"string"` | Rounded text field | `"https://status.example.com"` | Arbitrary UTF-8 string. |
 | `"number"` / `"int"` | Numeric text field | `"4.0"` or `"60"` | Stored as string; parse as float/int in your scraper. |
-| `"select"` | Native Pop-up Picker | `"pie"` | Populated from `options: [...]`. Invalid saved values fall back to `default_value`. |
+| `"secret"` | Masked macOS SecureField | `"tok_..."` | Masks characters on screen while editing. |
+| `"select"` | Native Pop-up Picker | `"eu-central-1"` | Populated from `options`. Supports `"value\|Display Label"` — shows `Display Label`, saves `value`. |
+| `"multi_select"` | Native Checkbox Checklist | `"prod-ro,dev-ro"` | Comma-separated selected option values. Automatically enables the live **Search/Filter** bar, **Selected Only** filter, **Select Shown**, and **Clear** buttons! |
 
-Special convention: if `widget_defaults.allow_style_override` is `true` and your `config_schema` defines a `widget_style` field, BloodStats automatically applies the selected style even if your scraper emits a static `widget.kind`.
+Special convention: if `widget_defaults.allow_style_override` is `true` and your schema defines a `widget_style` field, BloodStats automatically applies the selected style even if your scraper emits a static `widget.kind`.
+
+### 3.2 Dynamic Config Discovery (`config_args`) & Save Callbacks (`save_config_args`)
+
+Plugins whose available options depend on the user's local machine (such as cloud profiles, Kubernetes contexts, local databases, or host lists) can declare `config_args` and `save_config_args` in `manifest.json`:
+
+1. **Discovery (`config_args`)**: When the user opens **Configure: \<Plugin\>** or clicks **Rescan**, BloodStats spawns `config_command` (or `command`) with `config_args` **asynchronously off the UI thread** (passing `BLOODSTATS_ASYNC=1`, `BLOODSTATS_EXT_ID`, `BLOODSTATS_CONFIG_JSON`, `BLOODSTATS_CONFIG_PATH`, and `BLOODSTATS_STATE_DIR`). Your command emits `ExtConfigDiscoveryOutput` JSON on stdout:
+
+```json
+{
+  "api_version": "bloodstats.extension.v1",
+  "ok": true,
+  "error": "",
+  "title": "Cluster Monitor Configuration",
+  "summary": "Scanned 4 cloud profiles & 2 kube contexts from local config",
+  "fields": [
+    {
+      "key": "active_profiles",
+      "label": "Active Cloud Profiles",
+      "section": "Cloud Profiles",
+      "field_type": "multi_select",
+      "default_value": "",
+      "value": "prod-ro,staging-ro",
+      "options": [
+        "prod-ro|Production · prod-ro (eu-central-1)",
+        "staging-ro|Staging · staging-ro (eu-central-1)",
+        "dev-ro|Development · dev-ro (eu-west-1)"
+      ],
+      "description": "Select which profiles to monitor on each poll cycle"
+    },
+    {
+      "key": "api_token",
+      "label": "Optional API Token",
+      "section": "Authentication",
+      "field_type": "secret",
+      "default_value": "",
+      "value": "",
+      "options": [],
+      "description": "Masked token field"
+    }
+  ]
+}
+```
+
+2. **Save Callback (`save_config_args`)**: When the user clicks **Save & Apply**, BloodStats atomically persists `<id>.config.json` and — if `save_config_args` is non-empty — spawns `config_command` (or `command`) with `save_config_args` **asynchronously off the UI thread**, passing the newly saved JSON object in `BLOODSTATS_CONFIG_JSON`. Your command persists settings to its own native config (if any) and emits `ExtConfigSaveOutput` JSON on stdout:
+
+```json
+{
+  "api_version": "bloodstats.extension.v1",
+  "ok": true,
+  "message": "Saved 2 active profiles & 1 cluster",
+  "error": ""
+}
+```
+
+As soon as `save_config_args` returns `"ok": true`, BloodStats displays `message` in the Config window and immediately triggers a fresh asynchronous `extension-poll` so the menu bar and dropdown reflect the changes right away.
+
+> Built-in **CloudLens Stats** automatically scans `~/.aws/config` locally when opening its Plugin Config GUI, upgrading `aws_profile` to a clickable dropdown populated with every discovered AWS profile.
 
 ---
 
@@ -128,11 +209,11 @@ Whenever BloodStats invokes `command` or `action_command`, it injects these envi
 
 | Variable | Available On | Description |
 |---|---|---|
-| `BLOODSTATS_ASYNC` | Poll & Action | Always `"1"` on BloodStats v0.2.2+; signals that the process runs off the UI thread with a strict `timeout_ms` wall-clock cap. |
-| `BLOODSTATS_EXT_ID` | Poll & Action | The extension `id` from `manifest.json`. |
-| `BLOODSTATS_CONFIG_JSON` | Poll & Action | Compact RFC 8259 JSON object of merged `config_schema` defaults + saved overrides (e.g. `{"widget_style":"pie","warn_load":"4.0"}`). |
-| `BLOODSTATS_CONFIG_PATH` | Poll & Action | Absolute path to `<extensions_dir>/<id>.config.json`. |
-| `BLOODSTATS_STATE_DIR` | Poll & Action | Writable directory `~/.config/blood-stats/state/<id>` for caches/cursors. |
+| `BLOODSTATS_ASYNC` | Poll, Action, Config & Save | Always `"1"` on BloodStats v0.2.2+; signals that the process runs off the UI thread with a strict `timeout_ms` wall-clock cap. |
+| `BLOODSTATS_EXT_ID` | Poll, Action, Config & Save | The extension `id` from `manifest.json`. |
+| `BLOODSTATS_CONFIG_JSON` | Poll, Action, Config & Save | Compact RFC 8259 JSON object of merged `config_schema` defaults + saved overrides (e.g. `{"widget_style":"pie","warn_load":"4.0"}`). |
+| `BLOODSTATS_CONFIG_PATH` | Poll, Action, Config & Save | Absolute path to `<extensions_dir>/<id>.config.json`. |
+| `BLOODSTATS_STATE_DIR` | Poll, Action, Config & Save | Writable directory `~/.config/blood-stats/state/<id>` for caches/cursors. |
 | `BLOODSTATS_ACTION_ID` | Action only | The clicked `action.id`. BloodStats also appends `--action <action_id>` to `action_args` unless already present. |
 
 ---
