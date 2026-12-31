@@ -71,6 +71,7 @@ pub fn smtp_email_builtin_manifest() -> ExtManifest {
         description: "SMTP/STARTTLS/SMTPS handshake, TLS certificate expiry, MX/SPF/DMARC DNS auth, and optional IMAPS unread monitor",
         enabled: true,
         poll_interval_s: 120,
+        timeout_ms: 25000,
         command: "",
         args: [],
         action_command: "",
@@ -807,6 +808,76 @@ pub fn parse_imap_status_output(raw: str) -> ImapStatusResult {
         }
     }
     ImapStatusResult {}
+}
+
+priv fn smtp_section_marker(trimmed: str) -> i64 {
+    match trimmed {
+        "===BLOODSTATS_MS===" => 1,
+        "===BLOODSTATS_SCLIENT===" => 2,
+        "===BLOODSTATS_X509===" => 3,
+        "===BLOODSTATS_MX===" => 4,
+        "===BLOODSTATS_TXT===" => 5,
+        "===BLOODSTATS_DMARC===" => 6,
+        "===BLOODSTATS_IMAP===" => 7,
+        _ => 0,
+    }
+}
+
+priv fn parse_latency_ms_section(raw: str) -> i64 {
+    for ln in raw.lines() {
+        match parse_strict_int(ln.replace("\r", "")) {
+            .Some(v) => return if v < 0 { 0 } else { v },
+            .None => {}
+        }
+    }
+    0
+}
+
+/// Parse a single combined async SMTP+TLS+DNS+IMAPS probe stdout stream delimited by
+/// `===BLOODSTATS_MS===`, `===BLOODSTATS_SCLIENT===`, `===BLOODSTATS_X509===`,
+/// `===BLOODSTATS_MX===`, `===BLOODSTATS_TXT===`, `===BLOODSTATS_DMARC===`, and `===BLOODSTATS_IMAP===`.
+pub fn parse_smtp_combined_async_output(
+    raw: str,
+    now_epoch_s: i64
+) -> (SmtpProbeResult, DnsMailAuthResult, ImapStatusResult) {
+    let ms_raw = ""
+    let sclient_raw = ""
+    let x509_raw = ""
+    let mx_raw = ""
+    let txt_raw = ""
+    let dmarc_raw = ""
+    let imap_raw = ""
+    let sec: i64 = 0
+    let saw_marker = false
+
+    for raw_ln in raw.lines() {
+        let trimmed = raw_ln.replace("\r", "").trim().clone()
+        let next_sec = smtp_section_marker(trimmed)
+        if next_sec > 0 {
+            sec = next_sec
+            saw_marker = true
+            continue
+        }
+        match sec {
+            1 => { ms_raw = "${ms_raw}${raw_ln}\n" }
+            2 => { sclient_raw = "${sclient_raw}${raw_ln}\n" }
+            3 => { x509_raw = "${x509_raw}${raw_ln}\n" }
+            4 => { mx_raw = "${mx_raw}${raw_ln}\n" }
+            5 => { txt_raw = "${txt_raw}${raw_ln}\n" }
+            6 => { dmarc_raw = "${dmarc_raw}${raw_ln}\n" }
+            7 => { imap_raw = "${imap_raw}${raw_ln}\n" }
+            _ => {}
+        }
+    }
+
+    if !saw_marker && !raw.trim().is_empty() {
+        sclient_raw = raw.clone()
+    }
+    let latency_ms = parse_latency_ms_section(ms_raw)
+    let smtp = parse_smtp_probe_output(sclient_raw, x509_raw, latency_ms, now_epoch_s)
+    let dns = parse_dns_mail_auth(mx_raw, txt_raw, dmarc_raw)
+    let imap = parse_imap_status_output(imap_raw)
+    (smtp, dns, imap)
 }
 
 // MARK: - `bloodstats.extension.v1` Output Builder

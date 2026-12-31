@@ -42,6 +42,7 @@ Discovery rules:
   "description": "Live macOS uptime and load average starter extension",
   "enabled": true,
   "poll_interval_s": 10,
+  "timeout_ms": 15000,
   "command": "./poll.sh",
   "args": [],
   "action_command": "./poll.sh",
@@ -94,7 +95,8 @@ Discovery rules:
 | `description` | `string` | No | `""` | Short 1-line summary shown in the Extensions tab. |
 | `enabled` | `bool` | No | `true` | Initial enabled state (users can toggle any extension in Settings). |
 | `poll_interval_s` | `int` | No | `30` | Polling cadence in seconds (minimum clamped to `5`). |
-| `command` | `string` | Yes | — | Executable invoked on each poll cycle. |
+| `timeout_ms` | `int` | No | `15000` | Maximum wall-clock runtime per background poll/action in milliseconds (clamped to `1000..120000`). |
+| `command` | `string` | Yes | — | Executable invoked asynchronously on each poll cycle. |
 | `args` | `string[]` | No | `[]` | Arguments passed to `command`. |
 | `action_command` | `string` | No | `""` | Executable invoked when the user clicks a custom popover action button. |
 | `action_args` | `string[]` | No | `[]` | Base arguments passed to `action_command` before `--action <action_id>`. |
@@ -126,6 +128,7 @@ Whenever BloodStats invokes `command` or `action_command`, it injects these envi
 
 | Variable | Available On | Description |
 |---|---|---|
+| `BLOODSTATS_ASYNC` | Poll & Action | Always `"1"` on BloodStats v0.2.2+; signals that the process runs off the UI thread with a strict `timeout_ms` wall-clock cap. |
 | `BLOODSTATS_EXT_ID` | Poll & Action | The extension `id` from `manifest.json`. |
 | `BLOODSTATS_CONFIG_JSON` | Poll & Action | Compact RFC 8259 JSON object of merged `config_schema` defaults + saved overrides (e.g. `{"widget_style":"pie","warn_load":"4.0"}`). |
 | `BLOODSTATS_CONFIG_PATH` | Poll & Action | Absolute path to `<extensions_dir>/<id>.config.json`. |
@@ -134,7 +137,23 @@ Whenever BloodStats invokes `command` or `action_command`, it injects these envi
 
 ---
 
-## 5. Poll Output JSON Contract
+## 5. Async Execution & Non-Blocking Host Contract
+
+As of **BloodStats v0.2.2** (powered by `BloodSwiftKit v0.17.0`), **every extension scraper, built-in probe, interactive action, and app launch runs strictly asynchronously off the macOS UI event loop**:
+
+- **Zero UI-loop blocking:** Scrapers (`command`) and interactive actions (`action_command`) are spawned on a concurrent background GCD utility worker queue (`ext_spawn_scraper_async` / `ext_spawn_action_async`). Completion wakes the macOS runloop in `<1 ms` via `async_exec_done` (`<exit_code>|<tag>`) — popovers, menus, and 1 s hardware telemetry never stutter or stall, even while slow network or cloud probes are active.
+- **Per-extension in-flight deduplication:** Each extension is tracked by deterministic job tags (`ext:<id>:poll`, `ext:<id>:act:<action_id>`). If a scraper is still running when the next `poll_interval_s` tick arrives, BloodStats skips the overlapping spawn and keeps displaying the last cached `ExtPollOutput`.
+- **Wall-clock timeout enforcement (`timeout_ms`):** Declare optional `timeout_ms` in `manifest.json` (default `15000`, clamped to `1000..120000`). Processes exceeding their budget are terminated cleanly (`SIGTERM`, followed by `SIGKILL` after 250 ms) and report exit code `-1`.
+- **Progressive startup:** On launch, BloodStats renders the menu bar instantaneously from cached telemetry and lightweight loading placeholders, then dispatches all enabled extensions concurrently in the background so each slot populates as soon as its job completes.
+- **Environment signaling (`BLOODSTATS_ASYNC=1`):** Every async poll and action receives `BLOODSTATS_ASYNC=1`.
+- **Plugin authoring expectations:**
+  - Emit a single clean JSON object to stdout and exit promptly (`<2 s` typical, always under `timeout_ms`).
+  - Write diagnostics to **stderr**, never stdout.
+  - Never block waiting for interactive browser logins or TTY prompts during background polls (reserve interactive flows for explicit user-clicked popover actions).
+
+---
+
+## 6. Poll Output JSON Contract
 
 Your `command` MUST print a single JSON object to **stdout** and exit `0`. (BloodStats skips any non-JSON preamble before the first `{`, though clean stdout is strongly recommended.)
 
@@ -197,7 +216,7 @@ Your `command` MUST print a single JSON object to **stdout** and exit `0`. (Bloo
 }
 ```
 
-### 5.1 Supported `widget.kind` Values (11 Native Retina Styles)
+### 6.1 Supported `widget.kind` Values (11 Native Retina Styles)
 
 | `widget.kind` | Required Fields | Optional Fields | Visual Rendering |
 |---|---|---|---|
@@ -215,7 +234,7 @@ Your `command` MUST print a single JSON object to **stdout** and exit `0`. (Bloo
 
 Hardware modules also support multi-layer composite icons (`secondary_widget_kind`) and **Combined Mode** (`widget_kind: "multi"` via `widget_layers`).
 
-### 5.2 Built-in Flagship Extensions
+### 6.2 Built-in Flagship Extensions
 
 BloodStats ships with four built-in `bloodstats.extension.v1` extensions configured through **Settings → Extensions**:
 
@@ -226,7 +245,7 @@ BloodStats ships with four built-in `bloodstats.extension.v1` extensions configu
 | `cloudlens` | CloudLens Stats | Well-Architected cloud posture score, pillar table, findings breakdown, spend & savings via `cloudlens-engine` | `aws_profile`, `region`, `spec_path`, `eval_profile`, `skip_cost`, `auto_scrape`, `widget_style` |
 | `smtp_email` | SMTP & Email | Configurable SMTP (`starttls`/`smtps`/`plain`) latency & TLS certificate expiry monitor, MX/SPF/DMARC DNS auth checks, and optional IMAPS unread inbox counter (passwords loaded only at runtime via macOS Keychain or `BLOODSTATS_MAIL_PASS`) | `smtp_host`, `smtp_port`, `tls_mode`, `mail_domain`, `cert_warn_days`, `imap_host`, `imap_port`, `username`, `keychain_service`, `notify_unread`, `widget_style` |
 
-### 5.3 Popover `gui` Blocks
+### 6.3 Popover `gui` Blocks
 
 All blocks inside `gui` are optional — omit empty blocks and BloodStats renders only populated sections:
 - `cards`: array of `{ "title", "body" }` rounded info cards (supports `\n` multi-line bodies).
@@ -239,7 +258,7 @@ All blocks inside `gui` are optional — omit empty blocks and BloodStats render
   - If `open_url` is non-empty, BloodStats opens the URL in the default browser.
   - Otherwise, BloodStats runs `action_command` with `action_args` + `--action <id>` and `BLOODSTATS_ACTION_ID=<id>`, then triggers an immediate refresh poll!
 
-### 5.4 `alerts`
+### 6.4 `alerts`
 
 Emit items in `alerts` when an actionable threshold is breached:
 - `priority`: `1` (critical / high-priority) or `2` (warning).
@@ -249,7 +268,7 @@ Emit items in `alerts` when an actionable threshold is breached:
 
 ---
 
-## 6. Quick Start & Debugging
+## 7. Quick Start & Debugging
 
 ### Try the Included Shell Starter in 10 Seconds
 

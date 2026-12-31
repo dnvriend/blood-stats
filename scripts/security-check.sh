@@ -30,7 +30,18 @@ if [[ -n "$NATIVE_FILES" ]]; then
 fi
 echo "OK: zero Swift/Obj-C files in pkg/ (100% pure Blood)"
 
-# 3. Run gitleaks if installed
+# 3. Ban synchronous/blocking process helpers on the GUI event loop in app.vbf.json
+if [[ -f "app.vbf.json" ]]; then
+    BAD_SYNC="$(grep -nE 'rad_exec_cli|ext_run_scraper|ext_run_action|ext_open_app\(|std\.sys\.Process' app.vbf.json || true)"
+    if [[ -n "$BAD_SYNC" ]]; then
+        echo "FAIL: synchronous/blocking CLI or std.sys.Process usage found in app.vbf.json:" >&2
+        echo "$BAD_SYNC" >&2
+        exit 1
+    fi
+    echo "OK: zero synchronous/blocking CLI calls in app.vbf.json"
+fi
+
+# 4. Run gitleaks if installed
 if command -v gitleaks >/dev/null 2>&1; then
     gitleaks detect --no-git --source . --config .gitleaks.toml --redact >/dev/null
     echo "OK: gitleaks clean"

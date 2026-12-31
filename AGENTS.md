@@ -1,6 +1,6 @@
 # AGENTS.md — BloodStats
 
-Open-source (MIT) native macOS menu-bar hardware & extensible system monitor built 100% in pure **Blood `0.0.28`** using **Visual Blood** and **BloodSwiftKit `v0.16.0`**. Inspired by MIT-licensed `exelban/stats`.
+Open-source (MIT) native macOS menu-bar hardware & extensible system monitor built 100% in pure **Blood `0.0.28`** using **Visual Blood** and **BloodSwiftKit `v0.17.0`**. Inspired by MIT-licensed `exelban/stats`.
 
 ## Architecture
 
@@ -22,3 +22,4 @@ Open-source (MIT) native macOS menu-bar hardware & extensible system monitor bui
 1. **Public MIT Repository:** Never commit secrets, credentials, personal tokens, or private employer/internal identifiers anywhere in this repository.
 2. **Pure Core (`caps: []`):** Keep `pkg/core` completely free of I/O, `unsafe`, and native Swift/Obj-C files. Any missing macOS native UI or system bridge belongs upstream in `blood-swift-kit` + `visual-blood`.
 3. **Zero Dead Code & Clean Quality Gates:** Always run `make check && make lint && make quality && make test && make security` before committing. Every public symbol in `pkg/core` must be covered so `blood lint --dead` reports 0 dead and `bandage` reports 0 errors.
+4. **Non-Blocking UI Loop:** Never call synchronous `rad_exec_cli*`, `ext_run_*`, or `ext_open_app` inside `app.vbf.json`. Always dispatch off-thread via `rad_spawn_async*`, `ext_spawn_*_async`, and `ext_open_app_async` (`async_exec_done`).

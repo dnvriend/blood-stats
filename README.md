@@ -1,19 +1,23 @@
 # BloodStats
 
-Open-source (**MIT**) native macOS menu-bar hardware monitor and extensible telemetry suite built **100% in pure [Blood](https://github.com/anomalyco/blood) `0.0.28`** using [Visual Blood](https://github.com/dnvriend/visual-blood) and [BloodSwiftKit `v0.16.0`](https://github.com/dnvriend/blood-swift-kit).
+Open-source (**MIT**) native macOS menu-bar hardware monitor and extensible telemetry suite built **100% in pure [Blood](https://github.com/anomalyco/blood) `0.0.28`** using [Visual Blood](https://github.com/dnvriend/visual-blood) and [BloodSwiftKit `v0.17.0`](https://github.com/dnvriend/blood-swift-kit).
 
 Inspired by the MIT-licensed [`exelban/stats`](https://github.com/exelban/stats), BloodStats combines zero-subprocess native macOS & Apple Silicon hardware telemetry with an open, language-agnostic **`bloodstats.extension.v1`** plugin ecosystem — driving either **N independent top-right `NSStatusItem` Retina widgets** or a **single unified Combined Mode pill**, each with rich declarative SwiftUI `NSPopover` dashboards, from one tiny signed native arm64 `.app` bundle.
 
 ---
 
-## Highlights (v0.2.1)
+## Highlights (v0.2.2)
 
+- **Zero-Lag 1 s Native Refresh & 100% Off-Thread Async Extension Engine (`BloodSwiftKit v0.17.0`)**:
+  - **0 synchronous blocking calls on the macOS UI loop** — every built-in probe (`plasma`, `newsfeed`, `cloudlens`, `smtp_email`), external extension scraper (`BLOODSTATS_ASYNC=1`), popover action, and app launch executes asynchronously on a concurrent background GCD worker pool with per-extension in-flight deduplication and configurable `timeout_ms`.
+  - Background GCD hardware telemetry sampler (`mac_telemetry_json()` reads a pre-encoded snapshot in `<0.05 ms` on the UI thread), lazy per-slot `NSPopover` views, pre-rasterized 2× Retina menu-bar bitmaps, and in-memory config/manifest caching keep steady-state CPU under **~1%** at 1 s refresh.
+  - Progressive startup renders the menu bar instantaneously and populates extension widgets smoothly as each background job finishes.
 - **100% Pure Blood `0.0.28`**: zero Swift/Obj-C files in the repository, zero `unsafe`, zero Homebrew dylibs, strictly `caps: []` domain core (`pkg/core`).
 - **Combined Mode & Multi-Layer Widget Stacking**:
   - Toggle **Combined Menu Bar Mode** to merge all enabled hardware modules and extensions into one compact multi-layer Retina pill, or run each module in its own reorderable `NSStatusItem` slot (`↑ Move Left` / `↓ Move Right`).
   - Stack a **Primary Widget + Secondary Widget** side-by-side inside any module's menu-bar item (e.g. CPU `sparkline` + `bars`, Network `network_arrows` + `dual_label`).
   - **11 Native Retina Widget Styles**: `sparkline`, `dual_sparkline`, `bars`, `pie`, `donut`, `dual_label`, `battery`, `dot`, `symbol`, `tachometer`, and `network_arrows`.
-- **9 Deep Apple Silicon & macOS Hardware Modules** (zero subprocesses via BloodSwiftKit v0.16.0 FFI):
+- **9 Deep Apple Silicon & macOS Hardware Modules** (zero subprocesses via BloodSwiftKit v0.17.0 background GCD FFI):
   1. **CPU** — total/user/system/idle utilization, per-core bars or 30-sample sparkline, P/E core counts & frequencies (MHz), IOHID die temperature (°C), IOReport CPU wattage, load averages, and top CPU processes.
   2. **GPU** — Apple Silicon / integrated GPU device, renderer, and tiler utilization, in-use/allocated memory, GPU die temperature & IOReport wattage, and rolling history.
   3. **Memory (RAM)** — active/wired/compressed/cached/free breakdown, memory pressure, swap usage, Retina donut icon, and top memory processes.
@@ -45,7 +49,7 @@ Inspired by the MIT-licensed [`exelban/stats`](https://github.com/exelban/stats)
 - macOS 15.0+ (Apple Silicon arm64)
 - **Blood `0.0.28`** on `PATH` (`~/.blood/bin/blood`)
 - **`bandage`** on `PATH`
-- **Visual Blood** installed at `/Applications/VisualBlood.app` (with `blood-swift-kit v0.16.0`)
+- **Visual Blood** installed at `/Applications/VisualBlood.app` (with `blood-swift-kit v0.17.0`)
 
 ### Build, Verify & Install
 
@@ -78,7 +82,7 @@ Then open **Extensions Config…** → **Reload Discovery** in BloodStats to see
 blood-stats/
 ├── workspace.blood                 # Blood 0.0.28 workspace (pkg/core)
 ├── Makefile                        # Fail-fast make pipeline & /Applications install
-├── app.vbf.json                    # 3-form Visual Blood v0.2.1 app (Dashboard, Settings, Extensions)
+├── app.vbf.json                    # 3-form Visual Blood v0.2.2 app (100% async UI loop)
 ├── pkg/core/                       # blood_stats_core (strictly caps: [], zero I/O, zero unsafe)
 │   └── src/
 │       ├── lib.blood               # Config schema, module ordering, secondary layers, formatters

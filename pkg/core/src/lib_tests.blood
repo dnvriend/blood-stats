@@ -1,6 +1,6 @@
 namespace blood_stats_core
 
-// Unit tests for blood_stats_core v0.2.0 (`caps: []`, run with `blood test --guard`).
+// Unit tests for blood_stats_core v0.2.2 (`caps: []`, run with `blood test --guard`).
 
 fn sample_telemetry_json() -> str {
     """
@@ -122,7 +122,7 @@ test "config defaults, JSON round-trip, 11 widget styles, module ordering, clock
     let cfg = default_config()
     assert cfg.modules.len() == 9u64
     assert cfg.clock_zones.len() == 4u64
-    assert cfg.poll_ms == 2000
+    assert cfg.poll_ms == 1000
     assert cfg.alarm_sound == "Sosumi"
     assert !cfg.combined_mode
     assert cfg.net_interface == "auto"
@@ -398,8 +398,34 @@ test "bloodstats.extension.v1 manifest, config schema merge, and poll output dec
         }
     }
     assert m.id == "cluster-health" && m.popover_width == 500 && m.config_schema.len() == 3u64
+    assert m.timeout_ms == 15000 && effective_ext_timeout_ms(m) == 15000u64
     assert match parse_ext_manifest("{\"api_version\":\"v99\",\"id\":\"x\",\"name\":\"X\",\"command\":\"x\"}") { .None => true, .Some(_) => false }
     assert match parse_ext_manifest("{\"id\":\"x\",\"name\":\"X\"}") { .None => true, .Some(_) => false }
+
+    // Manifest timeout_ms clamping (1000..120000, fallback 15000) and async_exec_done payload parsing
+    let m_low = match parse_ext_manifest("{\"id\":\"fast\",\"name\":\"Fast\",\"command\":\"echo\",\"timeout_ms\":250}") {
+        .Some(v) => v,
+        .None => { assert false; ExtManifest {} }
+    }
+    assert m_low.timeout_ms == 1000 && effective_ext_timeout_ms(m_low) == 1000u64
+    let m_high = match parse_ext_manifest("{\"id\":\"slow\",\"name\":\"Slow\",\"command\":\"echo\",\"timeout_ms\":999999}") {
+        .Some(v) => v,
+        .None => { assert false; ExtManifest {} }
+    }
+    assert m_high.timeout_ms == 120000 && effective_ext_timeout_ms(m_high) == 120000u64
+    let m_zero = ExtManifest { id: "z", name: "Z", timeout_ms: 0 }
+    assert effective_ext_timeout_ms(m_zero) == 15000u64
+
+    let (ac0, at0) = parse_async_done_payload("0|plasma:status")
+    assert ac0 == 0 && at0 == "plasma:status"
+    let (ac1, at1) = parse_async_done_payload("-1|ext:demo:poll")
+    assert ac1 == -1 && at1 == "ext:demo:poll"
+    let (ac2, at2) = parse_async_done_payload("127|ext:pipe|tag")
+    assert ac2 == 127 && at2 == "ext:pipe|tag"
+    let (ac3, at3) = parse_async_done_payload("malformed")
+    assert ac3 == -1 && at3 == "malformed"
+    let (ac4, at4) = parse_async_done_payload("NaN|newsfeed:poll")
+    assert ac4 == -1 && at4 == "newsfeed:poll"
 
     let merged = merge_ext_config(m.config_schema, "{\"widget_style\":\"donut\",\"emit_alerts\":false,\"max_rows\":25,\"extra_note\":\"ok\"}")
     assert ext_config_get(merged, "widget_style", "") == "donut"
@@ -1035,4 +1061,17 @@ issuer= /C=US/O=Google Trust Services/CN=WR2
     let cfg_plain = merge_ext_config(manifest.config_schema, "{\"tls_mode\":\"plain\",\"mail_domain\":\"\"}")
     let (out_plain, _) = build_smtp_email_extension_output(plain_res, empty_dns, ImapStatusResult {}, -1, cfg_plain)
     assert out_plain.ok && out_plain.widget.color == COLOR_GREEN && out_plain.widget.bottom_text == "PLAIN"
+
+    // 10. Combined async single-job stdout stream parser (7 delimiters + error fallback)
+    let combined = "===BLOODSTATS_MS===\n114\n===BLOODSTATS_SCLIENT===\n${sample_sclient}\n===BLOODSTATS_X509===\n${sample_x509}\n===BLOODSTATS_MX===\n${mx_raw}\n===BLOODSTATS_TXT===\n${txt_raw}\n===BLOODSTATS_DMARC===\n${dmarc_raw}\n===BLOODSTATS_IMAP===\n* STATUS \"INBOX\" (MESSAGES 42 UNSEEN 3)\r\n"
+    let (c_smtp, c_dns, c_imap) = parse_smtp_combined_async_output(combined, now_s)
+    assert c_smtp.connected && c_smtp.latency_ms == 114 && c_smtp.tls_protocol == "TLSv1.3"
+    assert c_smtp.cert_days_left == 52 && c_smtp.verify_ok
+    assert c_dns.mx_count == 3 && c_dns.primary_mx == "gmail-smtp-in.l.google.com"
+    assert c_dns.has_spf && c_dns.has_dmarc && c_dns.dmarc_policy == "quarantine"
+    assert c_imap.ok && c_imap.messages == 42 && c_imap.unseen == 3
+
+    let (f_smtp, f_dns, f_imap) = parse_smtp_combined_async_output("Connection refused\n", now_s)
+    assert !f_smtp.connected && f_smtp.error_msg.contains("Connection refused") && f_smtp.latency_ms == 0
+    assert f_dns.mx_count == 0 && !f_imap.ok
 }

@@ -34,6 +34,7 @@ pub struct ExtManifest {
     pub description: str = ""
     pub enabled: bool = true
     pub poll_interval_s: i64 = 30
+    pub timeout_ms: i64 = 15000
     pub command: str = ""
     pub args: Vec<str> = []
     pub action_command: str = ""
@@ -168,6 +169,40 @@ pub struct ExtRuntimeState {
 
 // MARK: - Manifest, Poll Output & Config Parsers
 
+/// Return the effective wall-clock timeout in milliseconds for an extension job (`1000..=120000`, default `15000`).
+pub fn effective_ext_timeout_ms(m: ExtManifest) -> u64 {
+    if m.timeout_ms <= 0 {
+        15000u64
+    } else if m.timeout_ms < 1000 {
+        1000u64
+    } else if m.timeout_ms > 120000 {
+        120000u64
+    } else {
+        m.timeout_ms.to_u64()
+    }
+}
+
+/// Split an `async_exec_done` payload `"<exit_code>|<tag>"` into `(exit_code, tag)`.
+pub fn parse_async_done_payload(value: str) -> (i64, str) {
+    let bs = std.bytes.of_str(value)
+    let i: u64 = 0u64
+    while i < bs.len() {
+        if bs[i] == 124u8 {
+            let code_str = slice_bytes_str(bs, 0u64, i).trim().clone()
+            let tag_str = slice_bytes_str(bs, i + 1u64, bs.len()).trim().clone()
+            let code = try {
+                std.text.parse_i64(code_str)?
+            } catch {
+                std.Malformed { .. } => -1,
+                std.Overflow { .. } => -1,
+            }
+            return (code, tag_str)
+        }
+        i = i + 1u64
+    }
+    (-1, value.trim().clone())
+}
+
 /// Parse and validate a `bloodstats.extension.v1` manifest JSON string.
 pub fn parse_ext_manifest(raw: str) -> Option<ExtManifest> {
     let body = extract_json_object(raw)
@@ -195,6 +230,7 @@ pub fn parse_ext_manifest(raw: str) -> Option<ExtManifest> {
     if m.poll_interval_s < 5 {
         m.poll_interval_s = 5
     }
+    m.timeout_ms = effective_ext_timeout_ms(m).to_i64()
     if m.popover_width < 260 {
         m.popover_width = 260
     }

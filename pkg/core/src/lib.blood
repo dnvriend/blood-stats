@@ -1,6 +1,6 @@
 namespace blood_stats_core
 
-// Pure configuration model, JSON codec, and formatting helpers for BloodStats v0.2.0.
+// Pure configuration model, JSON codec, and formatting helpers for BloodStats v0.2.2.
 // Strictly `caps: []` — zero I/O, zero `unsafe`.
 
 pub const EXTENSION_API_VERSION: str = "bloodstats.extension.v1"
@@ -36,7 +36,7 @@ pub struct ClockZone {
 pub struct BloodStatsConfig {
     pub modules: Vec<ModuleConfig> = []
     pub clock_zones: Vec<ClockZone> = []
-    pub poll_ms: i64 = 2000
+    pub poll_ms: i64 = 1000
     pub launch_at_login: bool = false
     pub alarm_sound: str = "Sosumi"
     pub notify_banners: bool = true

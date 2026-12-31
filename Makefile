@@ -1,5 +1,5 @@
 # BloodStats — Native macOS Menu-Bar System Monitor & Extensible Telemetry Suite
-# Built 100% in pure Blood 0.0.28 with Visual Blood & BloodSwiftKit v0.16.0
+# Built 100% in pure Blood 0.0.28 with Visual Blood & BloodSwiftKit v0.17.0
 export PATH := $(HOME)/.blood/bin:$(HOME)/.local/bin:$(HOME)/.local/share/mise/shims:$(PATH)
 
 APP_NAME     := BloodStats
