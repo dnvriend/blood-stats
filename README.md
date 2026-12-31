@@ -6,7 +6,7 @@ Inspired by the MIT-licensed [`exelban/stats`](https://github.com/exelban/stats)
 
 ---
 
-## Highlights (v0.2.0)
+## Highlights (v0.2.1)
 
 - **100% Pure Blood `0.0.28`**: zero Swift/Obj-C files in the repository, zero `unsafe`, zero Homebrew dylibs, strictly `caps: []` domain core (`pkg/core`).
 - **Combined Mode & Multi-Layer Widget Stacking**:
@@ -23,10 +23,11 @@ Inspired by the MIT-licensed [`exelban/stats`](https://github.com/exelban/stats)
   7. **Sensors, Fans & Apple Silicon Power** — IOHID die temperatures (CPU/GPU/SoC), IOReport power rails (CPU/GPU/ANE/Package watts), thermal state, fan RPMs, and peak temperature chart.
   8. **Bluetooth** — connected Bluetooth HID & audio peripheral battery levels including AirPods Left/Right/Case split batteries (auto-hides when none are connected).
   9. **World Clock** — pure-Blood multi-timezone UTC offset clock with quick Add/Remove timezone controls directly in Settings.
-- **3 Built-in Flagship Extensions**:
+- **4 Built-in Flagship Extensions**:
   1. **`plasma` (Plasma GPU)** — monitors Colab GPU runtimes, OptiX/VRAM, utilization, temperature, provisioning quota windows, and scheduled job queues via `plasma`, with Retina pie/donut/tachometer chart and one-click `Open PlasmaUI`.
   2. **`newsfeed` (News Feed)** — polls any configurable **RSS 2.0, Atom XML, or JSON Feed** URL (defaults to Hacker News frontpage), displays headlines with one-click browser open buttons, manual Refresh, and optional new-headline macOS notifications.
   3. **`cloudlens` (CloudLens Stats)** — displays Well-Architected cloud posture score, grade, pillar breakdown, findings severity donut, coverage, and savings from `cloudlens-engine eval` cached `metrics.json`, with on-demand or scheduled `cloudlens-collector-aws` + `cloudlens-engine` evaluation.
+  4. **`smtp_email` (SMTP & Email Checker)** — probes any configurable SMTP relay (`starttls`, `smtps`, or `plain`), measures handshake latency, parses TLS protocol/cipher & certificate expiry days via macOS LibreSSL, verifies domain MX / SPF / DMARC DNS records, and optionally checks IMAPS unread counts using runtime-only macOS Keychain or `BLOODSTATS_MAIL_PASS` credentials (never stored in config files).
 - **Open Extension Protocol (`bloodstats.extension.v1`)**:
   - Drop any executable extension (Blood, Bash, Python, Go, Rust, Node, Swift) into `~/.config/blood-stats/extensions/` — no recompilation needed.
   - Auto-rendered **Extensions Config** UI generated dynamically from each manifest's `config_schema` (`bool`, `text`/`string`, `number`/`int`, `select`).
@@ -77,7 +78,7 @@ Then open **Extensions Config…** → **Reload Discovery** in BloodStats to see
 blood-stats/
 ├── workspace.blood                 # Blood 0.0.28 workspace (pkg/core)
 ├── Makefile                        # Fail-fast make pipeline & /Applications install
-├── app.vbf.json                    # 3-form Visual Blood v0.2.0 app (Dashboard, Settings, Extensions)
+├── app.vbf.json                    # 3-form Visual Blood v0.2.1 app (Dashboard, Settings, Extensions)
 ├── pkg/core/                       # blood_stats_core (strictly caps: [], zero I/O, zero unsafe)
 │   └── src/
 │       ├── lib.blood               # Config schema, module ordering, secondary layers, formatters
@@ -86,6 +87,7 @@ blood-stats/
 │       ├── extension_api.blood     # bloodstats.extension.v1 engine + built-in plasma extension
 │       ├── newsfeed.blood          # Pure-Blood RSS 2.0 / Atom / JSON Feed built-in extension
 │       ├── cloudlens.blood         # Pure-Blood CloudLens Well-Architected built-in extension
+│       ├── smtp_email.blood        # Pure-Blood SMTP/TLS/DNS/IMAPS Checker built-in extension
 │       ├── formatters.blood        # BarSlotSpec, multi-layer stacking & Combined Mode builders
 │       └── lib_tests.blood         # blood test --guard unit test suite
 ├── docs/EXTENSION_API.md           # Third-party bloodstats.extension.v1 specification

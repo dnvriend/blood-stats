@@ -1,0 +1,1171 @@
+namespace blood_stats_core
+
+// Built-in configurable SMTP, TLS Certificate, DNS Mail Auth (MX/SPF/DMARC) & optional IMAPS
+// Unread Checker (`bloodstats.extension.v1`, id: `smtp_email`).
+// Strictly `caps: []` — zero I/O, zero `unsafe`, 100% public MIT.
+
+pub const CERT_DAYS_UNKNOWN: i64 = -10000
+
+/// Parsed result of an SMTP / STARTTLS / SMTPS connection & TLS certificate probe.
+@derive(std.Json, Eq)
+pub struct SmtpProbeResult {
+    pub connected: bool = false
+    pub banner: str = ""
+    pub ehlo_caps: Vec<str> = []
+    pub tls_protocol: str = ""
+    pub tls_cipher: str = ""
+    pub verify_ok: bool = false
+    pub cert_subject: str = ""
+    pub cert_issuer: str = ""
+    pub cert_not_after: str = ""
+    pub cert_days_left: i64 = -10000
+    pub latency_ms: i64 = 0
+    pub error_msg: str = ""
+}
+
+/// Parsed DNS mail authentication posture (MX, SPF, DMARC) for a domain.
+@derive(std.Json, Eq)
+pub struct DnsMailAuthResult {
+    pub mx_count: i64 = 0
+    pub primary_mx: str = ""
+    pub has_spf: bool = false
+    pub spf_record: str = ""
+    pub has_dmarc: bool = false
+    pub dmarc_policy: str = ""
+}
+
+/// Parsed IMAP `STATUS INBOX (MESSAGES UNSEEN)` response.
+@derive(std.Json, Eq, Copy)
+pub struct ImapStatusResult {
+    pub ok: bool = false
+    pub messages: i64 = 0
+    pub unseen: i64 = 0
+}
+
+priv struct SmtpEvalCtx {
+    smtp_host: str = "smtp.gmail.com"
+    smtp_port: i64 = 587
+    tls_mode: str = "starttls"
+    mail_domain: str = ""
+    cert_warn_days: i64 = 14
+    imap_host: str = ""
+    imap_port: i64 = 993
+    notify_unread: bool = false
+    style: str = "dot"
+    tls_neg: bool = false
+    cert_known: bool = false
+    cert_expiring: bool = false
+    verify_issue: bool = false
+    dns_issue: bool = false
+    slow_issue: bool = false
+}
+
+/// Built-in manifest for the `smtp_email` SMTP & Email Checker extension (`bloodstats.extension.v1`).
+pub fn smtp_email_builtin_manifest() -> ExtManifest {
+    ExtManifest {
+        api_version: EXTENSION_API_VERSION,
+        id: "smtp_email",
+        name: "SMTP & Email",
+        version: "0.2.1",
+        author: "BloodStats",
+        description: "SMTP/STARTTLS/SMTPS handshake, TLS certificate expiry, MX/SPF/DMARC DNS auth, and optional IMAPS unread monitor",
+        enabled: true,
+        poll_interval_s: 120,
+        command: "",
+        args: [],
+        action_command: "",
+        action_args: [],
+        popover_width: 480,
+        popover_height: 580,
+        widget_defaults: ExtWidgetDefaults {
+            kind: "dot",
+            symbol: "envelope.badge.shield.half.filled",
+            allow_style_override: true,
+        },
+        config_schema: [
+            ExtConfigField {
+                key: "smtp_host",
+                label: "SMTP Host",
+                field_type: "string",
+                default_value: "smtp.gmail.com",
+                options: [],
+                description: "SMTP relay hostname (e.g. smtp.gmail.com, smtp.office365.com)",
+            },
+            ExtConfigField {
+                key: "smtp_port",
+                label: "SMTP Port",
+                field_type: "int",
+                default_value: "587",
+                options: [],
+                description: "SMTP port (587 STARTTLS, 465 SMTPS, 25 Plain)",
+            },
+            ExtConfigField {
+                key: "tls_mode",
+                label: "TLS Mode",
+                field_type: "select",
+                default_value: "starttls",
+                options: ["starttls", "smtps", "plain"],
+                description: "Transport security mode",
+            },
+            ExtConfigField {
+                key: "mail_domain",
+                label: "Mail Domain",
+                field_type: "string",
+                default_value: "gmail.com",
+                options: [],
+                description: "Optional domain to check MX, SPF & DMARC DNS records (blank to skip)",
+            },
+            ExtConfigField {
+                key: "cert_warn_days",
+                label: "Cert Warn Days",
+                field_type: "int",
+                default_value: "14",
+                options: [],
+                description: "Alert (Prio-1) when SMTP TLS certificate expires within N days",
+            },
+            ExtConfigField {
+                key: "imap_host",
+                label: "IMAPS Host",
+                field_type: "string",
+                default_value: "",
+                options: [],
+                description: "Optional IMAPS server for unread inbox count (blank = SMTP-only check)",
+            },
+            ExtConfigField {
+                key: "imap_port",
+                label: "IMAPS Port",
+                field_type: "int",
+                default_value: "993",
+                options: [],
+                description: "IMAPS port (default 993)",
+            },
+            ExtConfigField {
+                key: "username",
+                label: "Mailbox Username",
+                field_type: "string",
+                default_value: "",
+                options: [],
+                description: "Optional mailbox username for IMAPS unread check",
+            },
+            ExtConfigField {
+                key: "keychain_service",
+                label: "Keychain Service",
+                field_type: "string",
+                default_value: "",
+                options: [],
+                description: "macOS Keychain service name storing mailbox password (never saved in config)",
+            },
+            ExtConfigField {
+                key: "notify_unread",
+                label: "Notify on Unread",
+                field_type: "bool",
+                default_value: "false",
+                options: [],
+                description: "Post a macOS Notification banner when unread count increases",
+            },
+            ExtConfigField {
+                key: "widget_style",
+                label: "Menu Bar Widget",
+                field_type: "select",
+                default_value: "dot",
+                options: ["dot", "dual_label", "symbol", "tachometer"],
+                description: "How SMTP/Email status renders in the menu bar",
+            },
+        ],
+        builtin: true,
+    }
+}
+
+// MARK: - Strict Input Validation & Secret-Safe Formatting Helpers
+
+priv fn is_hostname_byte(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8)
+        || (b >= 97u8 && b <= 122u8)
+        || (b >= 48u8 && b <= 57u8)
+        || b == 45u8
+        || b == 46u8
+}
+
+/// Strictly validate a hostname (`[a-zA-Z0-9.-]`, len 1..253, no leading/trailing `-`/`.`, no `..`, `-.`, `.-`).
+pub fn is_safe_hostname(host: str) -> bool {
+    let bs = std.bytes.of_str(host)
+    let n = bs.len()
+    if n == 0u64 || n > 253u64 {
+        return false
+    }
+    let first = bs[0u64]
+    let last = bs[n - 1u64]
+    if first == 45u8 || first == 46u8 || last == 45u8 || last == 46u8 {
+        return false
+    }
+    let prev: u8 = 0u8
+    let i: u64 = 0u64
+    while i < n {
+        let b = bs[i]
+        if !is_hostname_byte(b) {
+            return false
+        }
+        if (prev == 46u8 && (b == 46u8 || b == 45u8)) || (prev == 45u8 && b == 46u8) {
+            return false
+        }
+        prev = b
+        i = i + 1u64
+    }
+    true
+}
+
+/// Strictly validate a non-empty IMAP username or Keychain service name (no CR/LF/NUL/control bytes).
+pub fn is_safe_imap_token(raw: str) -> bool {
+    let bs = std.bytes.of_str(raw)
+    if bs.len() == 0u64 || bs.len() > 256u64 {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < bs.len() {
+        let b = bs[i]
+        if b < 32u8 || b == 127u8 {
+            return false
+        }
+        i = i + 1u64
+    }
+    true
+}
+
+/// Parse a TCP port string and clamp into `[1, 65535]`, falling back to `fallback` (also clamped) on invalid input.
+pub fn parse_port_clamped(raw: str, fallback: i64) -> i64 {
+    let fb = if fallback < 1 { 1 } else if fallback > 65535 { 65535 } else { fallback }
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        return fb
+    }
+    let parsed = try {
+        std.text.parse_i64(trimmed)?
+    } catch {
+        std.Malformed { .. } => return fb,
+        std.Overflow { .. } => return fb,
+    }
+    if parsed < 1 {
+        1
+    } else if parsed > 65535 {
+        65535
+    } else {
+        parsed
+    }
+}
+
+priv fn escape_curl_cfg_val(raw: str) -> str {
+    let clean = raw.replace("\r", "").replace("\n", "")
+    clean.replace("\\", "\\\\").replace("\"", "\\\"")
+}
+
+/// Format an escaped `curl -K` config line (`user = "<u:p>"\n`) for an atomic `0600` temp file.
+pub fn format_curl_user_config(username: str, password: str) -> str {
+    let u = escape_curl_cfg_val(username)
+    let p = escape_curl_cfg_val(password)
+    "user = \"${u}:${p}\"\n"
+}
+
+/// Extract the first PEM `-----BEGIN CERTIFICATE-----` ... `-----END CERTIFICATE-----` block from `s_client` output.
+pub fn extract_pem_certificate(raw: str) -> str {
+    let capturing = false
+    let out = ""
+    for line in raw.lines() {
+        let clean = line.replace("\r", "")
+        let trimmed = clean.trim()
+        if trimmed == "-----BEGIN CERTIFICATE-----" {
+            capturing = true
+            out = "${trimmed}\n"
+            continue
+        }
+        if capturing {
+            out = "${out}${trimmed}\n"
+            if trimmed == "-----END CERTIFICATE-----" {
+                return out
+            }
+        }
+    }
+    ""
+}
+
+// MARK: - Pure OpenSSL / LibreSSL Date Parser (UTC Unix Epoch Seconds)
+
+priv fn is_ws_byte(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 13u8 || b == 10u8
+}
+
+priv fn split_ws_tokens(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let bs = std.bytes.of_str(raw)
+    let n = bs.len()
+    let i: u64 = 0u64
+    while i < n {
+        while i < n && is_ws_byte(bs[i]) {
+            i = i + 1u64
+        }
+        let start = i
+        while i < n && !is_ws_byte(bs[i]) {
+            i = i + 1u64
+        }
+        if i > start {
+            let tok = slice_bytes_str(bs, start, i)
+            if !tok.is_empty() {
+                out.push(tok)
+            }
+        }
+    }
+    out
+}
+
+priv fn month_abbrev_to_num(mon: str) -> i64 {
+    match mon.trim().lower() {
+        "jan" => 1,
+        "feb" => 2,
+        "mar" => 3,
+        "apr" => 4,
+        "may" => 5,
+        "jun" => 6,
+        "jul" => 7,
+        "aug" => 8,
+        "sep" => 9,
+        "oct" => 10,
+        "nov" => 11,
+        "dec" => 12,
+        _ => 0,
+    }
+}
+
+priv fn is_leap_year(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+}
+
+priv fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => if is_leap_year(year) { 29 } else { 28 },
+        _ => 0,
+    }
+}
+
+priv fn parse_strict_int(raw: str) -> Option<i64> {
+    let t = raw.trim()
+    if t.is_empty() {
+        return .None
+    }
+    try {
+        .Some(std.text.parse_i64(t)?)
+    } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+}
+
+priv fn strip_date_label_prefix(raw: str) -> str {
+    let s = raw.replace("\r", "").trim().clone()
+    let low = s.lower()
+    if low.starts_with("notafter=") {
+        return s[9u64..s.len()].trim().clone()
+    }
+    if low.starts_with("notbefore=") {
+        return s[10u64..s.len()].trim().clone()
+    }
+    if low.starts_with("expire date:") {
+        return s[12u64..s.len()].trim().clone()
+    }
+    if low.starts_with("start date:") {
+        return s[11u64..s.len()].trim().clone()
+    }
+    s
+}
+
+priv fn parse_hms_seconds(hms_str: str) -> Option<i64> {
+    let hms = hms_str.split(":")
+    if hms.len() != 3u64 {
+        return .None
+    }
+    let hh = match parse_strict_int(hms[0u64]) { .Some(v) => v, .None => return .None }
+    let mm = match parse_strict_int(hms[1u64]) { .Some(v) => v, .None => return .None }
+    let ss_raw = match parse_strict_int(hms[2u64]) { .Some(v) => v, .None => return .None }
+    if hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss_raw < 0 || ss_raw > 60 {
+        return .None
+    }
+    let ss = if ss_raw == 60 { 59 } else { ss_raw }
+    .Some(hh * 3600 + mm * 60 + ss)
+}
+
+/// Parse LibreSSL/OpenSSL `notAfter=Feb 22 08:36:01 2027 GMT` / `Nov 30 08:36:02 2026 GMT` into UTC Unix epoch seconds.
+pub fn parse_openssl_date_epoch(raw: str) -> Option<i64> {
+    let toks = split_ws_tokens(strip_date_label_prefix(raw))
+    if toks.len() < 4u64 {
+        return .None
+    }
+    let month = month_abbrev_to_num(toks[0u64])
+    if month == 0 {
+        return .None
+    }
+    let day = match parse_strict_int(toks[1u64]) { .Some(v) => v, .None => return .None }
+    let year = match parse_strict_int(toks[3u64]) { .Some(v) => v, .None => return .None }
+    if year < 1970 || year > 9999 || day < 1 || day > days_in_month(year, month) {
+        return .None
+    }
+    let tod_s = match parse_hms_seconds(toks[2u64]) { .Some(v) => v, .None => return .None }
+
+    // Howard Hinnant exact civil-to-days algorithm (UTC, zero I/O)
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = if y >= 0 { y / 400 } else { (y - 399) / 400 }
+    let yoe = y - era * 400
+    let m_adj = if month > 2 { month - 3 } else { month + 9 }
+    let doy = (153 * m_adj + 2) / 5 + day - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    let days = era * 146097 + doe - 719468
+    .Some(days * 86400 + tod_s)
+}
+
+// MARK: - SMTP / TLS / X.509 Probe Parser
+
+priv fn push_unique_str(mut list: Vec<str>, item: str) {
+    for ex in list {
+        if ex == item {
+            return
+        }
+    }
+    list.push(item.clone())
+}
+
+priv fn strip_curl_rx_prefix(line: str) -> str {
+    let t = line.trim()
+    if t.starts_with("< ") {
+        return t[2u64..t.len()].trim().clone()
+    }
+    t.clone()
+}
+
+priv fn value_after_char(line: str, sep: u8) -> str {
+    let bs = std.bytes.of_str(line)
+    let i: u64 = 0u64
+    while i < bs.len() {
+        if bs[i] == sep {
+            return slice_bytes_str(bs, i + 1u64, bs.len()).trim().clone()
+        }
+        i = i + 1u64
+    }
+    ""
+}
+
+priv fn collect_ehlo_caps_from_line(mut caps: Vec<str>, smtp_line: str) {
+    if !smtp_line.starts_with("250-") && !smtp_line.starts_with("250 ") {
+        return
+    }
+    let body = smtp_line[4u64..smtp_line.len()].trim().upper()
+    let known: Vec<str> = [
+        "STARTTLS",
+        "AUTH",
+        "SIZE",
+        "8BITMIME",
+        "SMTPUTF8",
+        "PIPELINING",
+        "CHUNKING",
+        "ENHANCEDSTATUSCODES",
+    ]
+    for cap in known {
+        if body == cap || body.starts_with("${cap} ") || body.starts_with("${cap}=") {
+            push_unique_str(mut caps, cap)
+        }
+    }
+}
+
+priv fn parse_x509_lines(raw_x509: str, mut res: SmtpProbeResult) {
+    for raw_ln in raw_x509.lines() {
+        let ln = raw_ln.replace("\r", "").trim().clone()
+        let low = ln.lower()
+        if low.starts_with("subject=") {
+            let v = value_after_char(ln, 61u8)
+            if !v.is_empty() { res.cert_subject = v }
+        } else if low.starts_with("issuer=") {
+            let v = value_after_char(ln, 61u8)
+            if !v.is_empty() { res.cert_issuer = v }
+        } else if low.starts_with("notafter=") {
+            let v = value_after_char(ln, 61u8)
+            if !v.is_empty() { res.cert_not_after = v }
+        }
+    }
+}
+
+priv fn parse_sclient_new_line(ln: str, mut res: SmtpProbeResult) {
+    if res.tls_protocol.is_empty() {
+        let parts = ln.split(",")
+        if parts.len() >= 2u64 {
+            let p = parts[1u64].trim().clone()
+            if p.starts_with("TLS") || p.starts_with("SSL") {
+                res.tls_protocol = p
+            }
+        }
+    }
+    if res.tls_cipher.is_empty() && ln.contains("Cipher is ") {
+        let parts = ln.split("Cipher is ")
+        if parts.len() >= 2u64 {
+            let c = parts[1u64].trim().clone()
+            if !c.is_empty() && c != "(NONE)" {
+                res.tls_cipher = c
+            }
+        }
+    }
+}
+
+priv fn parse_curl_ssl_line(ln: str, mut res: SmtpProbeResult) {
+    let parts = ln.split("SSL connection using ")
+    if parts.len() < 2u64 {
+        return
+    }
+    let segs = parts[1u64].split("/")
+    if res.tls_protocol.is_empty() && segs.len() >= 1u64 {
+        let p = segs[0u64].trim().clone()
+        if !p.is_empty() { res.tls_protocol = p }
+    }
+    if res.tls_cipher.is_empty() && segs.len() >= 2u64 {
+        let c = segs[1u64].trim().clone()
+        if !c.is_empty() && c != "(NONE)" { res.tls_cipher = c }
+    }
+}
+
+priv fn parse_tls_meta_line(ln: str, mut res: SmtpProbeResult) {
+    let low = ln.lower()
+    if low.starts_with("protocol") && ln.contains(":") {
+        let v = value_after_char(ln, 58u8)
+        if !v.is_empty() && v != "(NONE)" { res.tls_protocol = v }
+        return
+    }
+    if low.starts_with("cipher") && ln.contains(":") {
+        let v = value_after_char(ln, 58u8)
+        if !v.is_empty() && v != "(NONE)" && v != "0000" { res.tls_cipher = v }
+        return
+    }
+    if ln.starts_with("New, ") {
+        parse_sclient_new_line(ln, mut res)
+        return
+    }
+    if ln.contains("SSL connection using ") {
+        parse_curl_ssl_line(ln, mut res)
+    }
+}
+
+priv fn parse_cert_fallback_line(ln: str, mut res: SmtpProbeResult) {
+    let low = ln.lower()
+    if res.cert_subject.is_empty() && (low.starts_with("subject=") || low.contains("subject:")) {
+        let sep: u8 = if low.starts_with("subject=") { 61u8 } else { 58u8 }
+        let v = value_after_char(ln, sep)
+        if !v.is_empty() { res.cert_subject = v }
+    } else if res.cert_issuer.is_empty() && (low.starts_with("issuer=") || low.contains("issuer:")) {
+        let sep: u8 = if low.starts_with("issuer=") { 61u8 } else { 58u8 }
+        let v = value_after_char(ln, sep)
+        if !v.is_empty() { res.cert_issuer = v }
+    } else if res.cert_not_after.is_empty() && (low.starts_with("notafter=") || low.contains("expire date:")) {
+        let sep: u8 = if low.starts_with("notafter=") { 61u8 } else { 58u8 }
+        let v = value_after_char(ln, sep)
+        if !v.is_empty() { res.cert_not_after = v }
+    }
+}
+
+priv fn detect_probe_error_line(ln: str) -> bool {
+    let low = ln.lower()
+    low.contains("connection refused")
+        || low.contains("connect:errno")
+        || low.contains("timed out")
+        || low.contains("could not resolve")
+        || low.contains("nodename nor servname")
+        || low.contains("getaddrinfo")
+        || low.contains("network is unreachable")
+        || low.starts_with("curl: (")
+}
+
+priv fn is_connected_probe_line(ln: str, smtp_ln: str) -> bool {
+    ln.contains("CONNECTED")
+        || ln.starts_with("New, TLSv")
+        || ln.contains("SSL connection using ")
+        || ln.starts_with("* Connected to ")
+        || smtp_ln.starts_with("220 ")
+        || smtp_ln.starts_with("250-")
+        || smtp_ln.starts_with("250 ")
+}
+
+priv fn compute_cert_days_left(not_after: str, now_epoch_s: i64) -> i64 {
+    if not_after.is_empty() || now_epoch_s <= 0 {
+        return CERT_DAYS_UNKNOWN
+    }
+    match parse_openssl_date_epoch(not_after) {
+        .Some(exp_s) => {
+            let diff = exp_s - now_epoch_s
+            if diff >= 0 { diff / 86400 } else { 0 - ((0 - diff + 86399) / 86400) }
+        }
+        .None => CERT_DAYS_UNKNOWN,
+    }
+}
+
+priv fn update_banner_from_line(smtp_ln: str, mut res: SmtpProbeResult, mut fallback: str) {
+    if smtp_ln.starts_with("220 ") {
+        if !smtp_ln.lower().contains("ready to start tls") && res.banner.is_empty() {
+            res.banner = smtp_ln.clone()
+        } else if fallback.is_empty() {
+            fallback = smtp_ln.clone()
+        }
+    } else if (smtp_ln.starts_with("250-") || smtp_ln.starts_with("250 ")) && fallback.is_empty() {
+        fallback = smtp_ln.clone()
+    }
+}
+
+/// Parse raw `openssl s_client` / `curl -v` output and `openssl x509` output into `SmtpProbeResult`.
+pub fn parse_smtp_probe_output(
+    raw_sclient: str,
+    raw_x509: str,
+    latency_ms: i64,
+    now_epoch_s: i64
+) -> SmtpProbeResult {
+    let res = SmtpProbeResult {
+        latency_ms: if latency_ms < 0 { 0 } else { latency_ms },
+        cert_days_left: CERT_DAYS_UNKNOWN,
+    }
+    parse_x509_lines(raw_x509, mut res)
+
+    let fallback_banner = ""
+    for raw_ln in raw_sclient.lines() {
+        let ln = raw_ln.replace("\r", "").trim().clone()
+        if ln.is_empty() {
+            continue
+        }
+        let smtp_ln = strip_curl_rx_prefix(ln)
+        if is_connected_probe_line(ln, smtp_ln) {
+            res.connected = true
+        }
+        update_banner_from_line(smtp_ln, mut res, mut fallback_banner)
+        collect_ehlo_caps_from_line(mut res.ehlo_caps, smtp_ln)
+        if ln.contains("Verify return code: 0 (ok)") || ln.contains("SSL certificate verify ok") {
+            res.verify_ok = true
+        }
+        parse_tls_meta_line(ln, mut res)
+        parse_cert_fallback_line(ln, mut res)
+        if res.error_msg.is_empty() && detect_probe_error_line(ln) {
+            res.error_msg = truncate_utf8(ln, 120u64)
+        }
+    }
+
+    if res.banner.is_empty() && !fallback_banner.is_empty() {
+        res.banner = fallback_banner
+    }
+    res.cert_days_left = compute_cert_days_left(res.cert_not_after, now_epoch_s)
+    res
+}
+
+// MARK: - DNS Mail Auth (MX / SPF / DMARC) & IMAPS Status Parsers
+
+priv fn strip_trailing_dot(s: str) -> str {
+    let bs = std.bytes.of_str(s)
+    if bs.len() > 0u64 && bs[bs.len() - 1u64] == 46u8 {
+        return slice_bytes_str(bs, 0u64, bs.len() - 1u64)
+    }
+    s.clone()
+}
+
+priv fn unquote_dns_txt(line: str) -> str {
+    let joined = line.replace("\r", "").trim().replace("\" \"", "")
+    let bs = std.bytes.of_str(joined)
+    let start: u64 = if bs.len() > 0u64 && bs[0u64] == 34u8 { 1u64 } else { 0u64 }
+    let end: u64 = if bs.len() > start && bs[bs.len() - 1u64] == 34u8 { bs.len() - 1u64 } else { bs.len() }
+    slice_bytes_str(bs, start, end)
+}
+
+priv fn extract_dmarc_policy(record: str) -> str {
+    for part in record.split(";") {
+        let p = part.trim().lower()
+        if p.starts_with("p=") {
+            let pol = p[2u64..p.len()].trim().clone()
+            if !pol.is_empty() {
+                return pol
+            }
+        }
+    }
+    ""
+}
+
+priv fn parse_mx_lines(mx_raw: str, mut res: DnsMailAuthResult) {
+    let best_pref: i64 = 999999
+    for raw_ln in mx_raw.lines() {
+        let ln = raw_ln.replace("\r", "").trim().clone()
+        if ln.is_empty() || ln.starts_with(";") {
+            continue
+        }
+        let toks = split_ws_tokens(ln)
+        if toks.len() < 2u64 {
+            continue
+        }
+        let pref = match parse_strict_int(toks[0u64]) { .Some(v) => v, .None => continue }
+        let host = strip_trailing_dot(toks[1u64])
+        if host.is_empty() {
+            continue
+        }
+        res.mx_count = res.mx_count + 1
+        if pref < best_pref {
+            best_pref = pref
+            res.primary_mx = host
+        }
+    }
+}
+
+priv fn parse_spf_lines(txt_raw: str, mut res: DnsMailAuthResult) {
+    for raw_ln in txt_raw.lines() {
+        let ln = raw_ln.replace("\r", "").trim().clone()
+        if ln.is_empty() || ln.starts_with(";") {
+            continue
+        }
+        let txt = unquote_dns_txt(ln)
+        if txt.lower().contains("v=spf1") {
+            res.has_spf = true
+            if res.spf_record.is_empty() {
+                res.spf_record = txt
+            }
+        }
+    }
+}
+
+priv fn parse_dmarc_lines(dmarc_raw: str, mut res: DnsMailAuthResult) {
+    for raw_ln in dmarc_raw.lines() {
+        let ln = raw_ln.replace("\r", "").trim().clone()
+        if ln.is_empty() || ln.starts_with(";") {
+            continue
+        }
+        let txt = unquote_dns_txt(ln)
+        if txt.lower().contains("v=dmarc1") {
+            res.has_dmarc = true
+            let pol = extract_dmarc_policy(txt)
+            if !pol.is_empty() {
+                res.dmarc_policy = pol
+            }
+        }
+    }
+}
+
+/// Parse `dig +short` MX, TXT (SPF), and `_dmarc` TXT responses into `DnsMailAuthResult`.
+pub fn parse_dns_mail_auth(mx_raw: str, txt_raw: str, dmarc_raw: str) -> DnsMailAuthResult {
+    let res = DnsMailAuthResult {}
+    parse_mx_lines(mx_raw, mut res)
+    parse_spf_lines(txt_raw, mut res)
+    parse_dmarc_lines(dmarc_raw, mut res)
+    res
+}
+
+priv fn extract_paren_inner(ln: str) -> str {
+    let after_open = value_after_char(ln, 40u8)
+    let bs = std.bytes.of_str(after_open)
+    let k: u64 = 0u64
+    while k < bs.len() {
+        if bs[k] == 41u8 {
+            return slice_bytes_str(bs, 0u64, k)
+        }
+        k = k + 1u64
+    }
+    ""
+}
+
+priv fn parse_imap_status_tokens(toks: Vec<str>) -> ImapStatusResult {
+    let found_any = false
+    let messages: i64 = 0
+    let unseen: i64 = 0
+    let i: u64 = 0u64
+    while i + 1u64 < toks.len() {
+        let key = toks[i].upper()
+        match parse_strict_int(toks[i + 1u64]) {
+            .Some(n) => {
+                let clean_n = if n < 0 { 0 } else { n }
+                if key == "MESSAGES" {
+                    messages = clean_n
+                    found_any = true
+                } else if key == "UNSEEN" {
+                    unseen = clean_n
+                    found_any = true
+                }
+            }
+            .None => {}
+        }
+        i = i + 2u64
+    }
+    ImapStatusResult { ok: found_any, messages: messages, unseen: unseen }
+}
+
+/// Parse IMAP `* STATUS "INBOX" (MESSAGES 42 UNSEEN 3)` output (case-insensitive).
+pub fn parse_imap_status_output(raw: str) -> ImapStatusResult {
+    for raw_ln in raw.lines() {
+        let ln = raw_ln.replace("\r", "").trim().clone()
+        if !ln.lower().contains("status") || !ln.contains("(") || !ln.contains(")") {
+            continue
+        }
+        let inner = extract_paren_inner(ln)
+        if inner.is_empty() {
+            continue
+        }
+        let res = parse_imap_status_tokens(split_ws_tokens(inner))
+        if res.ok {
+            return res
+        }
+    }
+    ImapStatusResult {}
+}
+
+// MARK: - `bloodstats.extension.v1` Output Builder
+
+priv fn parse_cert_warn_days(raw: str) -> i64 {
+    match parse_strict_int(raw) {
+        .Some(v) => if v < 0 { 0 } else if v > 365 { 365 } else { v },
+        .None => 14,
+    }
+}
+
+priv fn join_caps(caps: Vec<str>) -> str {
+    if caps.is_empty() {
+        return "-"
+    }
+    let out = ""
+    let i: u64 = 0u64
+    while i < caps.len() {
+        if i > 0u64 { out = "${out}, " }
+        out = "${out}${caps[i]}"
+        i = i + 1u64
+    }
+    out
+}
+
+priv fn build_eval_ctx(
+    smtp: SmtpProbeResult,
+    dns: DnsMailAuthResult,
+    cfg_entries: Vec<ExtConfigEntry>
+) -> SmtpEvalCtx {
+    let host_raw = ext_config_get(cfg_entries, "smtp_host", "smtp.gmail.com").trim().clone()
+    let mode_raw = ext_config_get(cfg_entries, "tls_mode", "starttls").trim().lower()
+    let mail_dom = ext_config_get(cfg_entries, "mail_domain", "gmail.com").trim().clone()
+    let warn_days = parse_cert_warn_days(ext_config_get(cfg_entries, "cert_warn_days", "14"))
+    let tls_neg = !smtp.tls_protocol.trim().is_empty()
+    let cert_known = smtp.cert_days_left >= -9999
+    SmtpEvalCtx {
+        smtp_host: if host_raw.is_empty() { "smtp.gmail.com" } else { host_raw },
+        smtp_port: parse_port_clamped(ext_config_get(cfg_entries, "smtp_port", "587"), 587),
+        tls_mode: if mode_raw == "smtps" || mode_raw == "plain" { mode_raw } else { "starttls" },
+        mail_domain: mail_dom.clone(),
+        cert_warn_days: warn_days,
+        imap_host: ext_config_get(cfg_entries, "imap_host", "").trim().clone(),
+        imap_port: parse_port_clamped(ext_config_get(cfg_entries, "imap_port", "993"), 993),
+        notify_unread: ext_config_get(cfg_entries, "notify_unread", "false").trim().lower() == "true",
+        style: normalize_widget_kind(ext_config_get(cfg_entries, "widget_style", "dot"), "dot"),
+        tls_neg: tls_neg,
+        cert_known: cert_known,
+        cert_expiring: tls_neg && cert_known && smtp.cert_days_left <= warn_days,
+        verify_issue: tls_neg && !smtp.verify_ok,
+        dns_issue: !mail_dom.is_empty() && (dns.mx_count <= 0 || !dns.has_spf || !dns.has_dmarc),
+        slow_issue: smtp.connected && smtp.latency_ms >= 1500,
+    }
+}
+
+priv fn build_smtp_tls_card(smtp: SmtpProbeResult, ctx: SmtpEvalCtx) -> ExtCardSpec {
+    let banner_s = if !smtp.banner.is_empty() {
+        truncate_utf8(smtp.banner, 62u64)
+    } else if smtp.connected {
+        "Connected"
+    } else if !smtp.error_msg.is_empty() {
+        smtp.error_msg.clone()
+    } else {
+        "Unreachable"
+    }
+    let tls_s = if ctx.tls_neg {
+        if smtp.tls_cipher.is_empty() { smtp.tls_protocol.clone() } else { "${smtp.tls_protocol} · ${smtp.tls_cipher}" }
+    } else if ctx.tls_mode == "plain" {
+        "Plaintext (no TLS)"
+    } else {
+        "Not negotiated"
+    }
+    let verify_s = if !ctx.tls_neg {
+        if ctx.tls_mode == "plain" { "N/A (Plain)" } else { "Failed" }
+    } else if smtp.verify_ok {
+        "Verified (0 ok)"
+    } else {
+        "Unverified"
+    }
+    let subj_s = if smtp.cert_subject.is_empty() { "-" } else { truncate_utf8(smtp.cert_subject, 56u64) }
+    let iss_s = if smtp.cert_issuer.is_empty() { "-" } else { truncate_utf8(smtp.cert_issuer, 56u64) }
+    let exp_s = if ctx.cert_known {
+        "${smtp.cert_days_left} days left (${smtp.cert_not_after})"
+    } else {
+        "N/A"
+    }
+    ExtCardSpec {
+        title: "SMTP & TLS Status",
+        body: "Endpoint: ${ctx.smtp_host}:${ctx.smtp_port} · Mode: ${ctx.tls_mode.upper()} · Latency: ${smtp.latency_ms} ms\nBanner: ${banner_s}\nTLS: ${tls_s} · Verify: ${verify_s}\nSubject: ${subj_s}\nIssuer: ${iss_s}\nDays Until Expiry: ${exp_s}",
+    }
+}
+
+priv fn build_smtp_dns_imap_card(dns: DnsMailAuthResult, imap: ImapStatusResult, ctx: SmtpEvalCtx) -> ExtCardSpec {
+    let dns_lines = if ctx.mail_domain.is_empty() {
+        "DNS Auth: Skipped (set mail_domain in Configure…)"
+    } else {
+        let mx_s = if dns.mx_count > 0 { "${dns.mx_count} MX (primary: ${dns.primary_mx})" } else { "Missing (0 MX records)" }
+        let spf_s = if dns.has_spf { truncate_utf8(dns.spf_record, 48u64) } else { "Missing" }
+        let pol = if dns.dmarc_policy.is_empty() { "unspecified" } else { dns.dmarc_policy.clone() }
+        let dmarc_s = if dns.has_dmarc { "Present (p=${pol})" } else { "Missing" }
+        "Domain: ${ctx.mail_domain} · MX: ${mx_s}\nSPF: ${spf_s}\nDMARC: ${dmarc_s}"
+    }
+    let imap_line = if imap.ok {
+        "IMAPS (${ctx.imap_host}:${ctx.imap_port}): ${imap.unseen} unread / ${imap.messages} total in INBOX"
+    } else if !ctx.imap_host.is_empty() {
+        "IMAPS (${ctx.imap_host}:${ctx.imap_port}): Unavailable (store password in macOS Keychain or BLOODSTATS_MAIL_PASS)"
+    } else {
+        "IMAPS: Optional — set imap_host, username & keychain_service (macOS Keychain) in Configure…"
+    }
+    ExtCardSpec {
+        title: "DNS Auth & Mailbox",
+        body: "${dns_lines}\n${imap_line}",
+    }
+}
+
+priv fn smtp_tls_check_rows(smtp: SmtpProbeResult, ctx: SmtpEvalCtx) -> Vec<Vec<str>> {
+    let smtp_st = if smtp.connected { "OK" } else { "DOWN" }
+    let smtp_det = if smtp.connected {
+        "${ctx.smtp_host}:${ctx.smtp_port} (${smtp.latency_ms}ms)"
+    } else if !smtp.error_msg.is_empty() {
+        truncate_utf8(smtp.error_msg, 44u64)
+    } else {
+        "${ctx.smtp_host}:${ctx.smtp_port} unreachable"
+    }
+    let tls_st = if ctx.tls_neg { "OK" } else if ctx.tls_mode == "plain" { "PLAIN" } else { "FAIL" }
+    let tls_det = if ctx.tls_neg {
+        truncate_utf8("${smtp.tls_protocol} · ${smtp.tls_cipher}", 44u64)
+    } else if ctx.tls_mode == "plain" {
+        "Unencrypted SMTP"
+    } else {
+        "No TLS session"
+    }
+    let cert_st = if !ctx.tls_neg {
+        "N/A"
+    } else if ctx.cert_expiring {
+        "EXPIRING"
+    } else if !smtp.verify_ok {
+        "UNVERIFIED"
+    } else if ctx.cert_known {
+        "OK"
+    } else {
+        "WARN"
+    }
+    let cert_subj = if smtp.cert_subject.is_empty() { ctx.smtp_host.clone() } else { smtp.cert_subject.clone() }
+    let cert_det = if ctx.cert_known {
+        truncate_utf8("${smtp.cert_days_left}d left · ${cert_subj}", 44u64)
+    } else {
+        "No certificate parsed"
+    }
+    let caps_st = if smtp.ehlo_caps.is_empty() { "-" } else { "OK" }
+    [
+        ["SMTP Handshake", smtp_st, smtp_det],
+        ["TLS Protocol", tls_st, tls_det],
+        ["TLS Certificate", cert_st, cert_det],
+        ["EHLO Capabilities", caps_st, truncate_utf8(join_caps(smtp.ehlo_caps), 44u64)],
+    ]
+}
+
+priv fn smtp_dns_imap_check_rows(dns: DnsMailAuthResult, imap: ImapStatusResult, ctx: SmtpEvalCtx) -> Vec<Vec<str>> {
+    let dns_on = !ctx.mail_domain.is_empty()
+    let mx_st = if !dns_on { "SKIP" } else if dns.mx_count > 0 { "OK" } else { "MISSING" }
+    let mx_det = if !dns_on { "mail_domain blank" } else if dns.mx_count > 0 { "${dns.mx_count} MX (${truncate_utf8(dns.primary_mx, 30u64)})" } else { "No MX for ${ctx.mail_domain}" }
+    let spf_st = if !dns_on { "SKIP" } else if dns.has_spf { "OK" } else { "MISSING" }
+    let spf_det = if !dns_on { "mail_domain blank" } else if dns.has_spf { truncate_utf8(dns.spf_record, 44u64) } else { "No v=spf1 TXT record" }
+    let dm_st = if !dns_on { "SKIP" } else if dns.has_dmarc { "OK" } else { "MISSING" }
+    let dm_pol = if dns.dmarc_policy.is_empty() { "none" } else { dns.dmarc_policy.clone() }
+    let dm_det = if !dns_on { "mail_domain blank" } else if dns.has_dmarc { "v=DMARC1; p=${dm_pol}" } else { "No _dmarc TXT record" }
+    let im_st = if imap.ok { "OK" } else if ctx.imap_host.is_empty() { "OFF" } else { "UNAUTH" }
+    let im_det = if imap.ok { "${imap.unseen} unread / ${imap.messages} messages" } else if ctx.imap_host.is_empty() { "SMTP-only mode" } else { "Check Keychain / credentials" }
+    [
+        ["MX Records", mx_st, mx_det],
+        ["SPF", spf_st, spf_det],
+        ["DMARC", dm_st, dm_det],
+        ["IMAPS Inbox", im_st, im_det],
+    ]
+}
+
+priv fn build_smtp_checks_table(smtp: SmtpProbeResult, dns: DnsMailAuthResult, imap: ImapStatusResult, ctx: SmtpEvalCtx) -> ExtTableSpec {
+    let rows = smtp_tls_check_rows(smtp, ctx)
+    for r in smtp_dns_imap_check_rows(dns, imap, ctx) {
+        rows.push(r.clone())
+    }
+    ExtTableSpec {
+        title: "Checks",
+        columns: ["Check", "Status", "Detail"],
+        rows: rows,
+    }
+}
+
+priv fn build_smtp_alerts(smtp: SmtpProbeResult, imap: ImapStatusResult, prev_unseen: i64, ctx: SmtpEvalCtx) -> Vec<ExtAlertItem> {
+    let alerts: Vec<ExtAlertItem> = []
+    if !smtp.connected {
+        let reason = if smtp.error_msg.is_empty() { "Connection failed or timed out." } else { smtp.error_msg.clone() }
+        alerts.push(ExtAlertItem {
+            priority: 1,
+            fingerprint: "smtp_email|down|${ctx.smtp_host}:${ctx.smtp_port}",
+            title: "SMTP Unreachable (${ctx.smtp_host}:${ctx.smtp_port})",
+            subtitle: "Mode: ${ctx.tls_mode.upper()}",
+            body: "SMTP check failed for ${ctx.smtp_host}:${ctx.smtp_port}: ${reason}",
+            sound: "Sosumi",
+            popup: true,
+        })
+    } else if ctx.cert_expiring {
+        alerts.push(ExtAlertItem {
+            priority: 1,
+            fingerprint: "smtp_email|cert|${ctx.smtp_host}:${ctx.smtp_port}",
+            title: "SMTP TLS Cert Expiring (${smtp.cert_days_left}d)",
+            subtitle: "${ctx.smtp_host}:${ctx.smtp_port}",
+            body: "TLS certificate for ${ctx.smtp_host}:${ctx.smtp_port} expires in ${smtp.cert_days_left} days (${smtp.cert_not_after}, threshold ${ctx.cert_warn_days}d).",
+            sound: "Sosumi",
+            popup: true,
+        })
+    }
+    if ctx.notify_unread && imap.ok && prev_unseen >= 0 && imap.unseen > prev_unseen {
+        let delta = imap.unseen - prev_unseen
+        alerts.push(ExtAlertItem {
+            priority: 2,
+            fingerprint: "smtp_email|unread|${ctx.imap_host}|${imap.unseen}",
+            title: "New Unread Email (+${delta})",
+            subtitle: "${imap.unseen} unread in INBOX",
+            body: "Mailbox on ${ctx.imap_host} now has ${imap.unseen} unread messages (${imap.messages} total).",
+            sound: "Ping",
+            popup: false,
+        })
+    }
+    alerts
+}
+
+priv fn smtp_status_color(smtp: SmtpProbeResult, ctx: SmtpEvalCtx) -> str {
+    if !smtp.connected || ctx.cert_expiring {
+        COLOR_RED
+    } else if ctx.verify_issue || ctx.dns_issue || ctx.slow_issue {
+        COLOR_AMBER
+    } else {
+        COLOR_GREEN
+    }
+}
+
+priv fn smtp_badge_text(smtp: SmtpProbeResult, imap: ImapStatusResult, ctx: SmtpEvalCtx) -> str {
+    if !smtp.connected {
+        "SMTP DOWN"
+    } else if ctx.cert_expiring {
+        "CERT EXPIRING (${smtp.cert_days_left}d)"
+    } else if ctx.verify_issue {
+        "TLS UNVERIFIED"
+    } else if ctx.dns_issue {
+        "DNS WARN · ${smtp.latency_ms}ms"
+    } else if ctx.slow_issue {
+        "SLOW · ${smtp.latency_ms}ms"
+    } else if imap.ok {
+        "OK · ${imap.unseen} UNREAD · ${smtp.latency_ms}ms"
+    } else {
+        "OK · ${smtp.latency_ms}ms"
+    }
+}
+
+priv fn smtp_widget_labels(smtp: SmtpProbeResult, imap: ImapStatusResult, ctx: SmtpEvalCtx) -> (str, str, str) {
+    let title = if !smtp.connected {
+        "SMTP · DOWN"
+    } else if ctx.cert_expiring {
+        "SMTP · CERT!"
+    } else if imap.ok {
+        "Mail · ${imap.unseen}"
+    } else {
+        "SMTP · ${smtp.latency_ms}ms"
+    }
+    let top_txt = if imap.ok {
+        "MAIL ${imap.unseen}"
+    } else if !smtp.connected {
+        "SMTP"
+    } else {
+        "SMTP ${smtp.latency_ms}ms"
+    }
+    let bot_txt = if !smtp.connected {
+        "DOWN"
+    } else if ctx.cert_known {
+        "TLS ${smtp.cert_days_left}d"
+    } else if ctx.tls_mode == "plain" {
+        "PLAIN"
+    } else {
+        "OK"
+    }
+    (title, top_txt, bot_txt)
+}
+
+priv fn clamp_i64_pct(v: i64) -> i64 {
+    if v < 0 { 0 } else if v > 100 { 100 } else { v }
+}
+
+/// Build a full `bloodstats.extension.v1` output from SMTP, DNS auth, and optional IMAPS probe results.
+/// Returns `(ExtPollOutput, new_unseen)`.
+pub fn build_smtp_email_extension_output(
+    smtp: SmtpProbeResult,
+    dns: DnsMailAuthResult,
+    imap: ImapStatusResult,
+    prev_unseen: i64,
+    cfg_entries: Vec<ExtConfigEntry>
+) -> (ExtPollOutput, i64) {
+    let ctx = build_eval_ctx(smtp, dns, cfg_entries)
+    let col = smtp_status_color(smtp, ctx)
+    let badge = smtp_badge_text(smtp, imap, ctx)
+    let (title, top_txt, bot_txt) = smtp_widget_labels(smtp, imap, ctx)
+
+    let cert_gauge_pct = if ctx.cert_known { clamp_i64_pct((smtp.cert_days_left * 100) / 90) } else { 0 }
+    let cert_gauge_txt = if ctx.cert_known { "${smtp.cert_days_left}d" } else { "N/A" }
+    let lat_gauge_pct = if !smtp.connected { 100 } else { clamp_i64_pct((smtp.latency_ms * 100) / 2000) }
+    let health_pct = if !smtp.connected {
+        0.0
+    } else if ctx.cert_known {
+        clamp_pct(cert_gauge_pct.to_f64())
+    } else {
+        clamp_pct(100.0 - lat_gauge_pct.to_f64())
+    }
+
+    let tip_cert = if ctx.cert_known { " · TLS ${smtp.cert_days_left}d" } else { "" }
+    let tip_mail = if imap.ok { " · ${imap.unseen} unread" } else { "" }
+    let tooltip = "SMTP & Email (${ctx.smtp_host}:${ctx.smtp_port} ${ctx.tls_mode.upper()}) — ${badge}${tip_cert}${tip_mail}"
+    let err_str = if smtp.connected {
+        ""
+    } else if !smtp.error_msg.is_empty() {
+        smtp.error_msg.clone()
+    } else {
+        "Unable to reach ${ctx.smtp_host}:${ctx.smtp_port}"
+    }
+
+    let out = ExtPollOutput {
+        api_version: EXTENSION_API_VERSION,
+        ok: smtp.connected,
+        error: err_str,
+        widget: ExtWidgetSpec {
+            kind: ctx.style.clone(),
+            symbol: "envelope.badge.shield.half.filled",
+            title: title,
+            tooltip: tooltip,
+            top_text: top_txt,
+            bottom_text: bot_txt,
+            color: col.clone(),
+            color2: COLOR_CYAN,
+            values: [health_pct],
+        },
+        gui: ExtGuiSpec {
+            title: "SMTP & Email",
+            badge: badge,
+            badge_color: col,
+            cards: [
+                build_smtp_tls_card(smtp, ctx),
+                build_smtp_dns_imap_card(dns, imap, ctx),
+            ],
+            gauges: [
+                ExtGaugeSpec { label: "Cert Days", value: cert_gauge_pct, text: cert_gauge_txt },
+                ExtGaugeSpec { label: "Latency", value: lat_gauge_pct, text: "${smtp.latency_ms}ms" },
+            ],
+            table: build_smtp_checks_table(smtp, dns, imap, ctx),
+            actions: [
+                ExtActionSpec { id: "refresh", label: "Check Now" },
+            ],
+        },
+        alerts: build_smtp_alerts(smtp, imap, prev_unseen, ctx),
+    }
+    let new_unseen = if imap.ok { imap.unseen } else { prev_unseen }
+    (out, new_unseen)
+}

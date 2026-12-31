@@ -851,3 +851,188 @@ test "all 9 hardware module builders, multi-layer widgets, tachometer, network_a
     muted.alarm_popups = false
     assert evaluate_hw_alerts(hot, muted).is_empty()
 }
+
+test "built-in smtp_email extension validates inputs, parses OpenSSL/DNS/IMAPS, and builds health & alerts" {
+    let manifest = smtp_email_builtin_manifest()
+    assert manifest.id == "smtp_email" && manifest.name == "SMTP & Email" && manifest.version == "0.2.1"
+    assert manifest.builtin && manifest.poll_interval_s == 120
+    assert manifest.popover_width == 480 && manifest.popover_height == 580
+    assert manifest.widget_defaults.kind == "dot"
+    assert manifest.widget_defaults.symbol == "envelope.badge.shield.half.filled"
+    assert manifest.widget_defaults.allow_style_override
+    assert manifest.config_schema.len() == 11u64
+
+    // 1. Strict hostname, port, IMAP token, curl config & PEM validation
+    assert is_safe_hostname("smtp.gmail.com")
+    assert is_safe_hostname("mail-01.example.co.uk")
+    assert is_safe_hostname("127.0.0.1")
+    assert !is_safe_hostname("")
+    assert !is_safe_hostname("-bad.example.com")
+    assert !is_safe_hostname("bad-.example.com")
+    assert !is_safe_hostname(".leading.com")
+    assert !is_safe_hostname("trailing.com.")
+    assert !is_safe_hostname("double..dot.com")
+    assert !is_safe_hostname("smtp.gmail.com; rm -rf /")
+    assert !is_safe_hostname("smtp.gmail.com$(id)")
+    assert !is_safe_hostname("smtp.gmail.com'\"`")
+    assert !is_safe_hostname("host with spaces")
+
+    assert is_safe_imap_token("alice+alerts@example.com")
+    assert !is_safe_imap_token("")
+    assert !is_safe_imap_token("alice\ninjected")
+
+    assert parse_port_clamped("587", 25) == 587
+    assert parse_port_clamped("465", 587) == 465
+    assert parse_port_clamped("0", 587) == 1
+    assert parse_port_clamped("70000", 587) == 65535
+    assert parse_port_clamped("not-a-port", 587) == 587
+    assert parse_port_clamped("", 993) == 993
+
+    assert format_curl_user_config("alice@example.com", "p\"a\\ss\n") == "user = \"alice@example.com:p\\\"a\\\\ss\"\n"
+
+    // 2. Pure UTC OpenSSL/LibreSSL calendar math
+    assert match parse_openssl_date_epoch("notAfter=Feb 22 08:36:01 2027 GMT") { .Some(v) => v == 1803285361i64, .None => false }
+    assert match parse_openssl_date_epoch("notBefore=Nov 30 08:36:02 2026 GMT") { .Some(v) => v == 1796027762i64, .None => false }
+    assert match parse_openssl_date_epoch("Feb 29 12:00:00 2028 GMT") { .Some(v) => v == 1835438400i64, .None => false }
+    assert match parse_openssl_date_epoch("expire date: Dec 31 12:00:00 2026 GMT") { .Some(v) => v == 1798718400i64, .None => false }
+    assert match parse_openssl_date_epoch("Jan  1 00:00:00 1970 GMT") { .Some(v) => v == 0i64, .None => false }
+    assert match parse_openssl_date_epoch("Feb 29 12:00:00 2027 GMT") { .None => true, .Some(_) => false }
+    assert match parse_openssl_date_epoch("Bogus 99 99:99:99 2027 GMT") { .None => true, .Some(_) => false }
+    assert match parse_openssl_date_epoch("") { .None => true, .Some(_) => false }
+
+    // 3. OpenSSL s_client + x509 + curl SMTP parsing
+    let sample_sclient = """
+CONNECTED(00000006)
+-----BEGIN CERTIFICATE-----
+MIIFAKECERTDATA
+-----END CERTIFICATE-----
+subject=/CN=smtp.gmail.com
+issuer=/C=US/O=Google Trust Services/CN=WR2
+---
+New, TLSv1/SSLv3, Cipher is AEAD-CHACHA20-POLY1305-SHA256
+SSL-Session:
+    Protocol  : TLSv1.3
+    Cipher    : AEAD-CHACHA20-POLY1305-SHA256
+    Verify return code: 0 (ok)
+---
+< 220 smtp.gmail.com ESMTP test-banner - gsmtp
+< 250-smtp.gmail.com at your service
+< 250-SIZE 35882577
+< 250-8BITMIME
+< 250-STARTTLS
+< 250-AUTH LOGIN PLAIN XOAUTH2
+< 250-SMTPUTF8
+< 250 LIMITS MAILMAX=1000
+"""
+    let sample_x509 = """
+notBefore=Nov 30 08:36:02 2026 GMT
+notAfter=Feb 22 08:36:01 2027 GMT
+subject= /CN=smtp.gmail.com
+issuer= /C=US/O=Google Trust Services/CN=WR2
+"""
+    let pem = extract_pem_certificate(sample_sclient)
+    assert pem.contains("-----BEGIN CERTIFICATE-----") && pem.contains("-----END CERTIFICATE-----")
+    assert extract_pem_certificate("no cert here").is_empty()
+
+    let now_s: i64 = 1798718400i64
+    let probe = parse_smtp_probe_output(sample_sclient, sample_x509, 85, now_s)
+    assert probe.connected
+    assert probe.banner == "220 smtp.gmail.com ESMTP test-banner - gsmtp"
+    assert probe.ehlo_caps.len() == 5u64
+    assert probe.tls_protocol == "TLSv1.3"
+    assert probe.tls_cipher == "AEAD-CHACHA20-POLY1305-SHA256"
+    assert probe.verify_ok
+    assert probe.cert_subject == "/CN=smtp.gmail.com"
+    assert probe.cert_issuer == "/C=US/O=Google Trust Services/CN=WR2"
+    assert probe.cert_not_after == "Feb 22 08:36:01 2027 GMT"
+    assert probe.cert_days_left == 52
+    assert probe.latency_ms == 85
+
+    // Plaintext curl probe & unreachable probe
+    let plain_curl = "* Connected to mail.example.com (192.0.2.10) port 25\n< 220 mail.example.com ESMTP\n< 250-SIZE 10240000\n< 250 8BITMIME\n"
+    let plain_res = parse_smtp_probe_output(plain_curl, "", 42, now_s)
+    assert plain_res.connected && plain_res.tls_protocol.is_empty() && plain_res.cert_days_left == CERT_DAYS_UNKNOWN
+    assert plain_res.ehlo_caps.len() == 2u64
+
+    let fail_res = parse_smtp_probe_output("connect:errno=61\nConnection refused\n", "", 15, now_s)
+    assert !fail_res.connected && !fail_res.error_msg.is_empty()
+
+    // 4. DNS MX / SPF / DMARC parser (lowest MX priority wins regardless of order)
+    let mx_raw = "20 alt2.gmail-smtp-in.l.google.com.\n5 gmail-smtp-in.l.google.com.\n10 alt1.gmail-smtp-in.l.google.com.\n"
+    let txt_raw = "\"google-site-verification=abc\"\n\"v=spf1 redirect=_spf.google.com\"\n"
+    let dmarc_raw = "\"v=DMARC1; p=quarantine; sp=reject; rua=mailto:postmaster@example.com\"\n"
+    let dns = parse_dns_mail_auth(mx_raw, txt_raw, dmarc_raw)
+    assert dns.mx_count == 3 && dns.primary_mx == "gmail-smtp-in.l.google.com"
+    assert dns.has_spf && dns.spf_record == "v=spf1 redirect=_spf.google.com"
+    assert dns.has_dmarc && dns.dmarc_policy == "quarantine"
+
+    let empty_dns = parse_dns_mail_auth("; timeout\n", "", "")
+    assert empty_dns.mx_count == 0 && !empty_dns.has_spf && !empty_dns.has_dmarc
+
+    // 5. IMAPS STATUS parser (case-insensitive)
+    let im1 = parse_imap_status_output("* STATUS \"INBOX\" (MESSAGES 42 UNSEEN 3)\r\n")
+    assert im1.ok && im1.messages == 42 && im1.unseen == 3
+    let im2 = parse_imap_status_output("* status inbox (unseen 7 messages 120)\n")
+    assert im2.ok && im2.messages == 120 && im2.unseen == 7
+    let im_bad = parse_imap_status_output("curl: (67) Login denied")
+    assert !im_bad.ok
+
+    // 6. Output builder: Green healthy SMTP-only
+    let cfg_def = merge_ext_config(manifest.config_schema, "")
+    let (out_ok, unseen0) = build_smtp_email_extension_output(probe, dns, ImapStatusResult {}, -1, cfg_def)
+    assert out_ok.ok && unseen0 == -1
+    assert out_ok.widget.kind == "dot" && out_ok.widget.color == COLOR_GREEN
+    assert out_ok.widget.title == "SMTP · 85ms"
+    assert out_ok.widget.top_text == "SMTP 85ms" && out_ok.widget.bottom_text == "TLS 52d"
+    assert out_ok.gui.cards.len() == 2u64
+    assert out_ok.gui.cards[0].title == "SMTP & TLS Status"
+    assert out_ok.gui.cards[1].title == "DNS Auth & Mailbox"
+    assert out_ok.gui.gauges.len() == 2u64 && out_ok.gui.gauges[0].text == "52d" && out_ok.gui.gauges[1].text == "85ms"
+    assert out_ok.gui.table.title == "Checks" && out_ok.gui.table.rows.len() == 8u64
+    assert out_ok.gui.actions.len() == 1u64 && out_ok.gui.actions[0].id == "refresh"
+    assert out_ok.alerts.is_empty()
+
+    // 7. IMAPS unread increase triggers P2 when notify_unread=true & prev_unseen >= 0 (never on first poll -1)
+    let cfg_imap = merge_ext_config(
+        manifest.config_schema,
+        "{\"imap_host\":\"imap.example.com\",\"username\":\"alice@example.com\",\"notify_unread\":true,\"widget_style\":\"tachometer\"}"
+    )
+    let (out_im_first, u1) = build_smtp_email_extension_output(probe, dns, im1, -1, cfg_imap)
+    assert out_im_first.ok && u1 == 3 && out_im_first.widget.title == "Mail · 3" && out_im_first.widget.top_text == "MAIL 3"
+    assert out_im_first.widget.kind == "tachometer" && out_im_first.widget.values.len() == 1u64
+    assert out_im_first.alerts.is_empty()
+
+    let (out_im_inc, u2) = build_smtp_email_extension_output(probe, dns, im2, u1, cfg_imap)
+    assert out_im_inc.ok && u2 == 7 && out_im_inc.alerts.len() == 1u64 && out_im_inc.alerts[0].priority == 2
+
+    // 8. Red + P1 on expiring TLS cert (<= cert_warn_days) and on SMTP DOWN
+    let exp_probe = probe.clone()
+    exp_probe.cert_days_left = 7
+    let (out_exp, _) = build_smtp_email_extension_output(exp_probe, dns, ImapStatusResult {}, -1, cfg_def)
+    assert out_exp.ok && out_exp.widget.color == COLOR_RED && out_exp.widget.title == "SMTP · CERT!"
+    assert out_exp.alerts.len() == 1u64 && out_exp.alerts[0].priority == 1
+
+    let (out_down, _) = build_smtp_email_extension_output(fail_res, empty_dns, ImapStatusResult {}, -1, cfg_def)
+    assert !out_down.ok && out_down.widget.color == COLOR_RED && out_down.widget.title == "SMTP · DOWN"
+    assert out_down.widget.bottom_text == "DOWN"
+    assert out_down.alerts.len() == 1u64 && out_down.alerts[0].priority == 1
+
+    // 9. Amber warnings: unverified TLS, missing DNS auth, or slow latency >= 1500ms
+    let unv_probe = probe.clone()
+    unv_probe.verify_ok = false
+    let (out_unv, _) = build_smtp_email_extension_output(unv_probe, dns, ImapStatusResult {}, -1, cfg_def)
+    assert out_unv.widget.color == COLOR_AMBER && out_unv.alerts.is_empty()
+
+    let (out_nodns, _) = build_smtp_email_extension_output(probe, empty_dns, ImapStatusResult {}, -1, cfg_def)
+    assert out_nodns.widget.color == COLOR_AMBER && out_nodns.alerts.is_empty()
+
+    let slow_probe = probe.clone()
+    slow_probe.latency_ms = 1650
+    let (out_slow, _) = build_smtp_email_extension_output(slow_probe, dns, ImapStatusResult {}, -1, cfg_def)
+    assert out_slow.widget.color == COLOR_AMBER && out_slow.alerts.is_empty()
+
+    // Plain mode with blank mail_domain -> Green (no false TLS or DNS warnings)
+    let cfg_plain = merge_ext_config(manifest.config_schema, "{\"tls_mode\":\"plain\",\"mail_domain\":\"\"}")
+    let (out_plain, _) = build_smtp_email_extension_output(plain_res, empty_dns, ImapStatusResult {}, -1, cfg_plain)
+    assert out_plain.ok && out_plain.widget.color == COLOR_GREEN && out_plain.widget.bottom_text == "PLAIN"
+}

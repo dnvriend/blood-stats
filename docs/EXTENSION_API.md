@@ -217,13 +217,14 @@ Hardware modules also support multi-layer composite icons (`secondary_widget_kin
 
 ### 5.2 Built-in Flagship Extensions
 
-BloodStats ships with three built-in `bloodstats.extension.v1` extensions configured through **Settings → Extensions**:
+BloodStats ships with four built-in `bloodstats.extension.v1` extensions configured through **Settings → Extensions**:
 
 | ID | Name | Purpose | Key `config_schema` Options |
 |---|---|---|---|
 | `plasma` | Plasma GPU | Colab GPU runtime (tier/OptiX/VRAM), provisioning quota (`1m`/`4h`/`24h`), and scheduled job queue via `plasma` CLI | `widget_style`, `menubar_stat`, `show_instance`, `pie_donut`, `pie_include_queued` |
 | `newsfeed` | News Feed | Configurable RSS 2.0, Atom XML, or JSON Feed headlines with clickable article actions & new-headline notifications | `feed_url`, `feed_name`, `max_items`, `widget_style`, `notify_new` |
 | `cloudlens` | CloudLens Stats | Well-Architected cloud posture score, pillar table, findings breakdown, spend & savings via `cloudlens-engine` | `aws_profile`, `region`, `spec_path`, `eval_profile`, `skip_cost`, `auto_scrape`, `widget_style` |
+| `smtp_email` | SMTP & Email | Configurable SMTP (`starttls`/`smtps`/`plain`) latency & TLS certificate expiry monitor, MX/SPF/DMARC DNS auth checks, and optional IMAPS unread inbox counter (passwords loaded only at runtime via macOS Keychain or `BLOODSTATS_MAIL_PASS`) | `smtp_host`, `smtp_port`, `tls_mode`, `mail_domain`, `cert_warn_days`, `imap_host`, `imap_port`, `username`, `keychain_service`, `notify_unread`, `widget_style` |
 
 ### 5.3 Popover `gui` Blocks
 
