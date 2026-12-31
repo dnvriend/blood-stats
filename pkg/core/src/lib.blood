@@ -1,6 +1,6 @@
 namespace blood_stats_core
 
-// Pure configuration model, JSON codec, and formatting helpers for BloodStats v0.3.0.
+// Pure configuration model, JSON codec, per-metric alarm rules, and formatting helpers for BloodStats v0.5.0.
 // Strictly `caps: []` — zero I/O, zero `unsafe`.
 
 pub const EXTENSION_API_VERSION: str = "bloodstats.extension.v1"
@@ -29,6 +29,10 @@ pub struct ModuleConfig {
     pub show_in_bar: bool = true
     pub order: i64 = 0
     pub secondary_widget_kind: str = "none"
+    pub alarm_enabled: bool = true
+    pub alarm_threshold: i64 = 0
+    pub alarm_popup: bool = false
+    pub alarm_sound: str = "default"
 }
 
 /// World clock timezone entry (`offset_min` is east of UTC, e.g. -300 for UTC-5, +540 for UTC+9).
@@ -199,6 +203,340 @@ pub fn alarm_sound_name(idx: i64) -> str {
         6 => "silent",
         _ => "Sosumi",
     }
+}
+
+/// Selectable alarm sound options for hardware modules (supports inheriting global sound or silent disable).
+pub fn alarm_sound_options() -> Vec<str> {
+    [
+        "default|Inherit Global Sound",
+        "Sosumi|Sosumi",
+        "Basso|Basso",
+        "Glass|Glass",
+        "Ping|Ping",
+        "Funk|Funk",
+        "Submarine|Submarine",
+        "silent|Disabled (Silent)",
+    ]
+}
+
+/// Selectable alarm sound options for built-in and external plugins (including silent disable).
+pub fn plugin_alarm_sound_options() -> Vec<str> {
+    [
+        "Sosumi|Sosumi",
+        "Basso|Basso",
+        "Glass|Glass",
+        "Ping|Ping",
+        "Funk|Funk",
+        "Submarine|Submarine",
+        "silent|Disabled (Silent)",
+    ]
+}
+
+fn normalize_module_alarm_sound(raw: str) -> str {
+    match raw.trim().lower() {
+        "" | "default" => "default",
+        "silent" | "none" => "silent",
+        "sosumi" => "Sosumi",
+        "basso" => "Basso",
+        "glass" => "Glass",
+        "ping" => "Ping",
+        "funk" => "Funk",
+        "submarine" => "Submarine",
+        _ => "default",
+    }
+}
+
+/// Resolve an alert's effective audio chime against the global fallback sound.
+/// Returns `"silent"` if `per_alert_sound` is `"silent"`/`"none"` or resolves to `"silent"`/`"none"`/empty;
+/// `"default"` or empty inherits `global_sound`.
+pub fn resolve_alarm_sound(per_alert_sound: str, global_sound: str) -> str {
+    let p = per_alert_sound.trim()
+    let pl = p.lower()
+    if pl == "silent" || pl == "none" {
+        return "silent"
+    }
+    let chosen = if p.is_empty() || pl == "default" {
+        global_sound.trim().clone()
+    } else {
+        p.clone()
+    }
+    let cl = chosen.lower()
+    if chosen.is_empty() || cl == "silent" || cl == "none" || cl == "default" {
+        return "silent"
+    }
+    chosen
+}
+
+/// Compute the effective alarm threshold for a hardware module, falling back cleanly
+/// to global `BloodStatsConfig` warning thresholds or sensible metric defaults when `m.alarm_threshold <= 0`.
+pub fn effective_module_alarm_threshold(cfg: BloodStatsConfig, m: ModuleConfig) -> i64 {
+    if m.alarm_threshold > 0 {
+        return m.alarm_threshold
+    }
+    match m.id.trim().lower() {
+        "cpu" => if cfg.cpu_warn_pct > 0 { cfg.cpu_warn_pct } else { 85 },
+        "gpu" => 90,
+        "ram" => if cfg.ram_warn_pct > 0 { cfg.ram_warn_pct } else { 88 },
+        "disk" => 90,
+        "sensors" => if cfg.temp_warn_c > 0 { cfg.temp_warn_c } else { 85 },
+        "battery" => if cfg.battery_low_pct > 0 { cfg.battery_low_pct } else { 15 },
+        "bluetooth" => 15,
+        _ => 0,
+    }
+}
+
+/// Canonical SF Symbol name for a built-in hardware module ID.
+pub fn hw_metric_symbol(mod_id: str) -> str {
+    match mod_id.trim().lower() {
+        "cpu" => "cpu",
+        "gpu" => "display",
+        "ram" => "memorychip",
+        "disk" => "internaldrive",
+        "net" => "network",
+        "battery" => "battery.75",
+        "sensors" => "thermometer.medium",
+        "bluetooth" => "wave.3.right",
+        "clock" => "clock",
+        _ => "gauge.with.dots.needle.67percent",
+    }
+}
+
+fn widget_kind_config_options() -> Vec<str> {
+    [
+        "sparkline|Sparkline",
+        "dual_sparkline|Dual Sparkline",
+        "bars|Per-Core / Multi Bars",
+        "pie|Pie Chart",
+        "donut|Donut Ring",
+        "dual_label|Dual Stacked Label",
+        "battery|Battery Capsule",
+        "dot|Status Dot",
+        "symbol|SF Symbol",
+        "tachometer|Tachometer Arc",
+        "network_arrows|Network Arrows",
+    ]
+}
+
+fn hw_metric_alarm_meta(mod_id: str) -> (str, i64, str) {
+    match mod_id.trim().lower() {
+        "cpu" => (
+            "CPU Utilization Threshold (%)",
+            85,
+            "Alert when total CPU usage reaches or exceeds this % (0 = inherit global)",
+        ),
+        "gpu" => (
+            "GPU Utilization Threshold (%)",
+            90,
+            "Alert when GPU utilization reaches or exceeds this % (0 = default 90%)",
+        ),
+        "ram" => (
+            "Memory Used Threshold (%)",
+            88,
+            "Alert when memory usage reaches or exceeds this % (0 = inherit global)",
+        ),
+        "disk" => (
+            "Disk Used Threshold (%)",
+            90,
+            "Alert when primary volume usage reaches or exceeds this % (0 = default 90%)",
+        ),
+        "sensors" => (
+            "Peak Temp Threshold (°C)",
+            85,
+            "Alert when peak die/sensor temperature reaches or exceeds this °C (0 = inherit global)",
+        ),
+        "battery" => (
+            "Low Battery Threshold (%)",
+            15,
+            "Alert when discharging battery drops to or below this % (0 = inherit global)",
+        ),
+        "bluetooth" => (
+            "Low Bluetooth Accessory Battery (%)",
+            15,
+            "Alert when a connected Bluetooth peripheral battery drops to or below this % (0 = default 15%)",
+        ),
+        "net" => (
+            "Network Throughput Threshold (MB/s, 0 = off)",
+            0,
+            "Optional alert when download or upload rate reaches this MB/s (0 = off)",
+        ),
+        "clock" => (
+            "Clock Alarm Threshold (0 = off)",
+            0,
+            "World Clock does not trigger threshold alarms by default (0 = off)",
+        ),
+        _ => (
+            "Alarm Threshold (0 = off)",
+            0,
+            "Threshold value for this hardware metric (0 = off)",
+        ),
+    }
+}
+
+fn default_module_for_id(mod_id: str) -> ModuleConfig {
+    let want = mod_id.trim().lower()
+    for d in default_modules() {
+        if d.id == want {
+            return d.clone()
+        }
+    }
+    ModuleConfig { id: want }
+}
+
+/// Build an `ExtConfigDiscoveryOutput` schema for any hardware module so the native floating
+/// `ext_cfg` GUI window edits both Display and per-metric Alarm settings cleanly.
+pub fn build_hw_metric_config_discovery(
+    cfg: BloodStatsConfig,
+    mod_id: str
+) -> ExtConfigDiscoveryOutput {
+    let id = mod_id.trim().lower()
+    let m = find_module_config(cfg, id)
+    let def = default_module_for_id(id)
+    let name = module_matrix_name(id)
+    let (thr_label, def_thr, thr_desc) = hw_metric_alarm_meta(id)
+    let eff_thr = effective_module_alarm_threshold(cfg, m)
+    let cur_sound = normalize_module_alarm_sound(m.alarm_sound)
+
+    let fields: Vec<ExtConfigField> = [
+        ExtConfigField {
+            key: "enabled",
+            label: "Enable Metric",
+            section: "Display",
+            field_type: "bool",
+            default_value: if def.enabled { "true" } else { "false" },
+            value: if m.enabled { "true" } else { "false" },
+            options: [],
+            description: "Track this hardware metric and show it in the vertical dropdown & Dashboard",
+        },
+        ExtConfigField {
+            key: "show_in_bar",
+            label: "Show Icon in Menu Bar",
+            section: "Display",
+            field_type: "bool",
+            default_value: if def.show_in_bar { "true" } else { "false" },
+            value: if m.show_in_bar { "true" } else { "false" },
+            options: [],
+            description: "Show this metric's dedicated Retina icon in expanded menu-bar mode",
+        },
+        ExtConfigField {
+            key: "widget_kind",
+            label: "Menu Bar Widget",
+            section: "Display",
+            field_type: "select",
+            default_value: def.widget_kind.clone(),
+            value: normalize_widget_kind(m.widget_kind, def.widget_kind),
+            options: widget_kind_config_options(),
+            description: "Native Retina visualization style in the top-right macOS menu bar",
+        },
+        ExtConfigField {
+            key: "show_title",
+            label: "Show Text Title",
+            section: "Display",
+            field_type: "bool",
+            default_value: if def.show_title { "true" } else { "false" },
+            value: if m.show_title { "true" } else { "false" },
+            options: [],
+            description: "Display numeric percentage or reading beside the menu-bar icon",
+        },
+        ExtConfigField {
+            key: "alarm_enabled",
+            label: "Enable Alarm",
+            section: "Alarms",
+            field_type: "bool",
+            default_value: "true",
+            value: if m.alarm_enabled { "true" } else { "false" },
+            options: [],
+            description: "Evaluate threshold alerts for ${name}",
+        },
+        ExtConfigField {
+            key: "alarm_threshold",
+            label: thr_label,
+            section: "Alarms",
+            field_type: "number",
+            default_value: "${def_thr}",
+            value: "${eff_thr}",
+            options: [],
+            description: thr_desc,
+        },
+        ExtConfigField {
+            key: "alarm_popup",
+            label: "Floating macOS Popup",
+            section: "Alarms",
+            field_type: "bool",
+            default_value: "false",
+            value: if m.alarm_popup { "true" } else { "false" },
+            options: [],
+            description: "Show a floating modal dialog in addition to the Notification Center banner",
+        },
+        ExtConfigField {
+            key: "alarm_sound",
+            label: "Alarm Sound",
+            section: "Alarms",
+            field_type: "select",
+            default_value: "default",
+            value: cur_sound,
+            options: alarm_sound_options(),
+            description: "Audio chime when this alarm fires (choose Disabled (Silent) to mute)",
+        },
+    ]
+
+    ExtConfigDiscoveryOutput {
+        api_version: EXTENSION_API_VERSION,
+        ok: true,
+        error: "",
+        title: "${name} Configuration",
+        summary: "Display style and per-metric alarm rules for ${name}",
+        fields: fields,
+    }
+}
+
+fn hw_threshold_max(mod_id: str) -> i64 {
+    match mod_id.trim().lower() {
+        "sensors" => 130,
+        "net" | "clock" => 100000,
+        _ => 100,
+    }
+}
+
+/// Apply saved `ExtConfigEntry` pairs from the floating `ext_cfg` GUI window back into `cfg.modules`.
+pub fn apply_hw_metric_config_entries(
+    mut cfg: BloodStatsConfig,
+    mod_id: str,
+    entries: Vec<ExtConfigEntry>
+) -> bool {
+    let want = mod_id.trim().lower()
+    if want.is_empty() {
+        return false
+    }
+    if cfg.modules.is_empty() {
+        cfg.modules = default_modules()
+    }
+    let idx: i64 = -1
+    let i: u64 = 0u64
+    while i < cfg.modules.len() {
+        if cfg.modules[i].id.trim().lower() == want {
+            idx = i.to_i64()
+            break
+        }
+        i = i + 1u64
+    }
+    if idx < 0 {
+        let added = find_module_config(cfg, want)
+        added.order = cfg.modules.len().to_i64()
+        cfg.modules.push(added)
+        idx = (cfg.modules.len() - 1u64).to_i64()
+    }
+    let m = cfg.modules[idx.to_u64()].clone()
+    let max_thr = hw_threshold_max(want)
+    m.enabled = parse_cfg_bool(entries, "enabled", m.enabled)
+    m.show_in_bar = parse_cfg_bool(entries, "show_in_bar", m.show_in_bar)
+    m.widget_kind = normalize_widget_kind(ext_config_get(entries, "widget_kind", m.widget_kind), m.widget_kind)
+    m.show_title = parse_cfg_bool(entries, "show_title", m.show_title)
+    m.alarm_enabled = parse_cfg_bool(entries, "alarm_enabled", m.alarm_enabled)
+    m.alarm_threshold = parse_cfg_i64(entries, "alarm_threshold", m.alarm_threshold, 0, max_thr)
+    m.alarm_popup = parse_cfg_bool(entries, "alarm_popup", m.alarm_popup)
+    m.alarm_sound = normalize_module_alarm_sound(ext_config_get(entries, "alarm_sound", m.alarm_sound))
+    cfg.modules[idx.to_u64()] = m
+    true
 }
 
 /// Look up a hardware module configuration by ID, falling back to its default entry.
@@ -498,6 +836,10 @@ pub fn parse_config_json(raw: str) -> BloodStatsConfig {
             let item = m.clone()
             item.widget_kind = normalize_widget_kind(item.widget_kind, "sparkline")
             item.secondary_widget_kind = normalize_secondary_widget_kind(item.secondary_widget_kind)
+            item.alarm_sound = normalize_module_alarm_sound(item.alarm_sound)
+            if item.alarm_threshold < 0 {
+                item.alarm_threshold = 0
+            }
             normalized.push(item)
         }
         // Backfill any newly introduced default modules not present in older config files

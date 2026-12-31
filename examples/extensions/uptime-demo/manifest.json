@@ -2,9 +2,9 @@
   "api_version": "bloodstats.extension.v1",
   "id": "uptime-demo",
   "name": "Uptime & Load Demo",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "author": "BloodStats",
-  "description": "Zero-dependency macOS uptime, load average, and CPU core count starter extension with dynamic GUI config",
+  "description": "Zero-dependency macOS uptime, load average, and CPU core count starter extension with dynamic GUI config & per-category alarms",
   "enabled": true,
   "poll_interval_s": 10,
   "command": "./poll.sh",
@@ -48,6 +48,50 @@
       "default_value": "true",
       "options": [],
       "description": "Include active user count in the summary card"
+    },
+    {
+      "key": "alarms_enabled",
+      "label": "Enable Alarms",
+      "section": "Alarms",
+      "field_type": "bool",
+      "default_value": "true",
+      "options": [],
+      "description": "Master switch for Uptime & Load alerts"
+    },
+    {
+      "key": "alarm_categories",
+      "label": "Alarm Categories",
+      "section": "Alarms",
+      "field_type": "multi_select",
+      "default_value": "high_load",
+      "options": ["high_load|High 1m Load Average"],
+      "description": "Select which Uptime & Load conditions trigger alarms"
+    },
+    {
+      "key": "alarm_popup",
+      "label": "Floating Popup on Alarm",
+      "section": "Alarms",
+      "field_type": "bool",
+      "default_value": "false",
+      "options": [],
+      "description": "Show a floating modal dialog in addition to the Notification Center banner"
+    },
+    {
+      "key": "alarm_sound",
+      "label": "Alarm Sound",
+      "section": "Alarms",
+      "field_type": "select",
+      "default_value": "Sosumi",
+      "options": [
+        "Sosumi|Sosumi",
+        "Basso|Basso",
+        "Glass|Glass",
+        "Ping|Ping",
+        "Funk|Funk",
+        "Submarine|Submarine",
+        "silent|Disabled (Silent)"
+      ],
+      "description": "Audio chime when an alarm fires (choose Disabled (Silent) to mute)"
     }
   ]
 }

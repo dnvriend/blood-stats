@@ -6,8 +6,20 @@ Inspired by the MIT-licensed [`exelban/stats`](https://github.com/exelban/stats)
 
 ---
 
-## Highlights (v0.4.0)
+## Highlights (v0.5.0)
 
+- **Per-Metric Hardware Alarms & Floating Config GUI (`open_hw_config:<mod_id>`)**:
+  - Click **Config** on any hardware metric card in the Vertical Collapse dropdown, **Config…** in any hardware detail popover header, **Configure Metric & Alarms…** on right-click, or **Configure Alarms…** in Settings to open the native floating macOS Config window (`580 × 740`) for **CPU, GPU, Memory, Disk, Network, Battery, Sensors, Bluetooth, or World Clock**.
+  - Independently configure each metric's **Display** (`enabled`, `show_in_bar`, `widget_kind`, `show_title`) and **Alarms** (`alarm_enabled`, `alarm_threshold` with smart defaults — CPU `85%`, GPU `90%`, RAM `88%`, Disk `90%`, Sensors `85°C`, Battery `15%`, Bluetooth accessory `15%`, Network/Clock `0` off — `alarm_popup`, and `alarm_sound` with `default|Inherit Global Sound` and `silent|Disabled (Silent)`).
+- **Per-Plugin Alarm Categories (`multi_select`), Thresholds & Silent Mode across ALL Built-In Plugins**:
+  - **CloudLens Stats**: `alarms_enabled`, `alarm_categories` (`critical_findings`, `high_findings`, `score_drop`), `critical_alarm_threshold`, `high_alarm_threshold`, `score_alarm_threshold`, `alarm_popup`, `alarm_sound` (with `silent`).
+  - **Plasma GPU**: `alarms_enabled`, `alarm_categories` (`failed_jobs`, `daemon_offline`, `vram_high`), `failed_jobs_threshold`, `vram_alarm_threshold`, `alarm_popup`, `alarm_sound` (with `silent`).
+  - **News Feed**: `alarms_enabled`, `alarm_categories` (`new_items`, `fetch_error`), `alarm_popup`, `alarm_sound` (default `Glass`, with `silent`).
+  - **SMTP & Email**: `alarms_enabled`, `alarm_categories` (`smtp_down`, `tls_cert_eol`, `dns_auth`, `unread_mail`), `tls_cert_alarm_days`, `unread_alarm_threshold`, `alarm_popup`, `alarm_sound` (default `Ping`, with `silent`).
+- **Strict Per-Alert `sound` (`silent`) & `popup` Dispatch Enforcement**:
+  - Every alert's sound resolves through `resolve_alarm_sound(a.sound, cfg.alarm_sound)` — `"silent"` / `"none"` passes `"silent"` to macOS Notification Center and **never** plays audio.
+  - Floating modal popups fire **only** when BOTH global `cfg.alarm_popups` AND per-alert `a.popup` are `true`, keeping quiet banners non-intrusive.
+  - Full canonical alarm SDK convention documented in **[docs/EXTENSION_API.md](docs/EXTENSION_API.md)** and demonstrated in [examples/extensions/uptime-demo](examples/extensions/uptime-demo).
 - **Dynamic Discovery-Populated Plugin Config GUI (`bloodstats.extension.v1` + `app.extra_panels`)**:
   - Click **Config** on any plugin card in the Vertical Collapse dropdown, **Config…** in any extension popover header, **Configure Plugin…** on right-click, or **Open Plugin Config GUI…** in Extensions Manager to open a dedicated floating native macOS **Plugin Configuration Window (`580 × 740`)**.
   - Supports **section-grouped cards** (`section`), **`multi_select`** native checklists with live **Search/Filter**, **Selected Only**, **Select Shown**, and **Clear**, **`secret`** masked fields, **`select`** pickers with `"value|Display Label"` formatting, **`bool`** switches, and **`text`/`number`** inputs — with a pinned zero-clipping footer (**Reset Defaults**, **Reveal JSON**, **Cancel**, **Save & Apply**).
@@ -96,7 +108,7 @@ Then open **Extensions Config…** → **Reload Discovery** in BloodStats to see
 blood-stats/
 ├── workspace.blood                 # Blood 0.0.28 workspace (pkg/core)
 ├── Makefile                        # Fail-fast make pipeline & /Applications install
-├── app.vbf.json                    # 3-form Visual Blood v0.4.0 app (Dynamic Plugin Config GUI + Full Collapse Mode + 100% async UI loop)
+├── app.vbf.json                    # 3-form Visual Blood v0.5.0 app (Per-Metric Alarms + Dynamic Plugin Config GUI + Full Collapse Mode + 100% async UI loop)
 ├── pkg/core/                       # blood_stats_core (strictly caps: [], zero I/O, zero unsafe)
 │   └── src/
 │       ├── lib.blood               # Config schema, collapse_mode, independent bar-icon flags, ordering & formatters

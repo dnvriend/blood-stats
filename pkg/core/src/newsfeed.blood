@@ -53,6 +53,7 @@ pub fn newsfeed_builtin_manifest() -> ExtManifest {
             ExtConfigField {
                 key: "feed_url",
                 label: "Feed URL",
+                section: "Feed",
                 field_type: "string",
                 default_value: "https://hnrss.org/frontpage",
                 options: [],
@@ -61,6 +62,7 @@ pub fn newsfeed_builtin_manifest() -> ExtManifest {
             ExtConfigField {
                 key: "feed_name",
                 label: "Feed Name",
+                section: "Feed",
                 field_type: "string",
                 default_value: "News",
                 options: [],
@@ -69,6 +71,7 @@ pub fn newsfeed_builtin_manifest() -> ExtManifest {
             ExtConfigField {
                 key: "max_items",
                 label: "Max Headlines",
+                section: "Feed",
                 field_type: "int",
                 default_value: "12",
                 options: [],
@@ -77,19 +80,23 @@ pub fn newsfeed_builtin_manifest() -> ExtManifest {
             ExtConfigField {
                 key: "widget_style",
                 label: "Menu Bar Widget",
+                section: "Menu Bar",
                 field_type: "select",
                 default_value: "dot",
                 options: ["dot", "dual_label", "symbol"],
                 description: "How this feed renders in the menu bar",
             },
-            ExtConfigField {
-                key: "notify_new",
-                label: "Notify on New Headline",
-                field_type: "bool",
-                default_value: "false",
-                options: [],
-                description: "Post a macOS Notification banner when a new top headline arrives",
-            },
+            plugin_alarm_enable_field("Master switch for News Feed alerts"),
+            plugin_alarm_categories_field(
+                "new_items",
+                [
+                    "new_items|New Feed Articles",
+                    "fetch_error|Feed Fetch Error",
+                ],
+                "Select which News Feed events trigger alarms"
+            ),
+            plugin_alarm_popup_field(),
+            plugin_alarm_sound_field("Glass"),
         ],
         builtin: true,
     }
@@ -446,10 +453,25 @@ pub fn build_newsfeed_extension_output(
     let feed_name = if feed_name_raw.is_empty() { "News" } else { feed_name_raw }
     let max_n = parse_news_max_items(cfg_entries)
     let style = normalize_widget_kind(ext_config_get(cfg_entries, "widget_style", "dot"), "dot")
-    let notify_new = ext_config_get(cfg_entries, "notify_new", "false").trim().lower() == "true"
+    let alarms_on = parse_cfg_bool(cfg_entries, "alarms_enabled", true)
+    let alarm_cats = ext_config_get(cfg_entries, "alarm_categories", "new_items")
+    let alarm_popup = parse_cfg_bool(cfg_entries, "alarm_popup", false)
+    let alarm_sound = resolve_alarm_sound(ext_config_get(cfg_entries, "alarm_sound", "Glass"), "Glass")
 
     if !ok {
-        return (newsfeed_error_output(feed_name, feed_url, err_msg), prev_top_title.clone())
+        let err_out = newsfeed_error_output(feed_name, feed_url, err_msg)
+        if alarms_on && multi_select_contains(alarm_cats, "fetch_error") {
+            err_out.alerts.push(ExtAlertItem {
+                priority: 2,
+                fingerprint: "newsfeed|${feed_name}|fetch_error",
+                title: "${feed_name}: Feed Fetch Error",
+                subtitle: truncate_utf8(feed_url, 48u64),
+                body: err_out.error.clone(),
+                sound: alarm_sound,
+                popup: alarm_popup,
+            })
+        }
+        return (err_out, prev_top_title.clone())
     }
 
     let items = parse_feed_items(raw_feed, max_n)
@@ -478,15 +500,15 @@ pub fn build_newsfeed_extension_output(
     actions.push(ExtActionSpec { id: "refresh", label: "Refresh Feed" })
 
     let alerts: Vec<ExtAlertItem> = []
-    if notify_new && has_new {
+    if alarms_on && multi_select_contains(alarm_cats, "new_items") && has_new {
         alerts.push(ExtAlertItem {
             priority: 2,
             fingerprint: "newsfeed|${feed_name}|${truncate_utf8(new_top, 48u64)}",
             title: "${feed_name}: New Headline",
             subtitle: truncate_utf8(feed_url, 48u64),
             body: new_top.clone(),
-            sound: "Ping",
-            popup: false,
+            sound: alarm_sound,
+            popup: alarm_popup,
         })
     }
 

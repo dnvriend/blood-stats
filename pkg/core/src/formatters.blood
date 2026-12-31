@@ -1527,56 +1527,186 @@ pub fn format_extensions_table_rows(states: Vec<ExtRuntimeState>) -> Vec<Vec<str
     rows
 }
 
-/// Evaluate local hardware telemetry against configured warning thresholds to produce alert items.
-pub fn evaluate_hw_alerts(snap: SystemTelemetry, cfg: BloodStatsConfig) -> Vec<ExtAlertItem> {
-    let alerts: Vec<ExtAlertItem> = []
-    if !cfg.notify_banners && !cfg.alarm_popups {
-        return alerts
-    }
-    if snap.cpu_total_pct >= cfg.cpu_warn_pct.to_f64() {
+fn eval_cpu_gpu_ram_alerts(
+    mut alerts: Vec<ExtAlertItem>,
+    snap: SystemTelemetry,
+    cfg: BloodStatsConfig
+) {
+    let m_cpu = find_module_config(cfg, "cpu")
+    let cpu_thr = effective_module_alarm_threshold(cfg, m_cpu)
+    if m_cpu.alarm_enabled && cpu_thr > 0 && snap.cpu_total_pct >= cpu_thr.to_f64() {
         alerts.push(ExtAlertItem {
             priority: if snap.cpu_total_pct >= 95.0 { 1 } else { 2 },
             fingerprint: "hw|cpu_high",
             title: "High CPU Usage (${fmt_fixed_1(snap.cpu_total_pct)}%)",
-            subtitle: "Threshold ${cfg.cpu_warn_pct}%",
+            subtitle: "Threshold ${cpu_thr}%",
             body: "CPU utilization is ${fmt_fixed_1(snap.cpu_total_pct)}% (Load ${fmt_fixed_1(snap.load_1)}).",
-            sound: cfg.alarm_sound.clone(),
-            popup: cfg.alarm_popups && snap.cpu_total_pct >= 95.0,
+            sound: resolve_alarm_sound(m_cpu.alarm_sound, cfg.alarm_sound),
+            popup: cfg.alarm_popups && m_cpu.alarm_popup,
         })
     }
-    if snap.ram_used_pct >= cfg.ram_warn_pct.to_f64() || snap.ram_pressure == "critical" {
+
+    let m_gpu = find_module_config(cfg, "gpu")
+    let gpu_thr = effective_module_alarm_threshold(cfg, m_gpu)
+    if m_gpu.alarm_enabled && gpu_thr > 0 && snap.gpu_util_pct >= gpu_thr.to_f64() {
+        alerts.push(ExtAlertItem {
+            priority: if snap.gpu_util_pct >= 95.0 { 1 } else { 2 },
+            fingerprint: "hw|gpu_high",
+            title: "High GPU Usage (${fmt_fixed_1(snap.gpu_util_pct)}%)",
+            subtitle: "Threshold ${gpu_thr}%",
+            body: "GPU utilization is ${fmt_fixed_1(snap.gpu_util_pct)}% (In-Use ${fmt_fixed_1(snap.gpu_mem_used_mb)} MB).",
+            sound: resolve_alarm_sound(m_gpu.alarm_sound, cfg.alarm_sound),
+            popup: cfg.alarm_popups && m_gpu.alarm_popup,
+        })
+    }
+
+    let m_ram = find_module_config(cfg, "ram")
+    let ram_thr = effective_module_alarm_threshold(cfg, m_ram)
+    if m_ram.alarm_enabled && ((ram_thr > 0 && snap.ram_used_pct >= ram_thr.to_f64()) || snap.ram_pressure == "critical") {
         alerts.push(ExtAlertItem {
             priority: if snap.ram_pressure == "critical" || snap.ram_used_pct >= 95.0 { 1 } else { 2 },
             fingerprint: "hw|ram_high",
             title: "High Memory Usage (${fmt_fixed_1(snap.ram_used_pct)}%)",
-            subtitle: "Pressure: ${snap.ram_pressure}",
+            subtitle: "Pressure: ${snap.ram_pressure} · Threshold ${ram_thr}%",
             body: "Memory usage is ${fmt_gb(snap.ram_used_gb)} / ${fmt_gb(snap.ram_total_gb)} (Swap ${fmt_gb(snap.swap_used_gb)}).",
-            sound: cfg.alarm_sound.clone(),
-            popup: cfg.alarm_popups && (snap.ram_pressure == "critical" || snap.ram_used_pct >= 95.0),
+            sound: resolve_alarm_sound(m_ram.alarm_sound, cfg.alarm_sound),
+            popup: cfg.alarm_popups && m_ram.alarm_popup,
         })
     }
+}
+
+fn eval_disk_temp_bat_alerts(
+    mut alerts: Vec<ExtAlertItem>,
+    snap: SystemTelemetry,
+    cfg: BloodStatsConfig
+) {
+    let m_disk = find_module_config(cfg, "disk")
+    let disk_thr = effective_module_alarm_threshold(cfg, m_disk)
+    if m_disk.alarm_enabled && disk_thr > 0 {
+        match primary_volume(snap) {
+            .Some(v) => {
+                if v.used_pct >= disk_thr.to_f64() {
+                    alerts.push(ExtAlertItem {
+                        priority: if v.used_pct >= 95.0 { 1 } else { 2 },
+                        fingerprint: "hw|disk_high",
+                        title: "High Disk Usage (${fmt_fixed_1(v.used_pct)}%)",
+                        subtitle: "${v.name} · Threshold ${disk_thr}%",
+                        body: "Volume ${v.name} is ${fmt_fixed_1(v.used_pct)}% full (${fmt_gb(v.free_gb)} free of ${fmt_gb(v.total_gb)}).",
+                        sound: resolve_alarm_sound(m_disk.alarm_sound, cfg.alarm_sound),
+                        popup: cfg.alarm_popups && m_disk.alarm_popup,
+                    })
+                }
+            }
+            .None => {}
+        }
+    }
+
+    let m_sen = find_module_config(cfg, "sensors")
+    let temp_thr = effective_module_alarm_threshold(cfg, m_sen)
     let peak_t = max_temp_c(snap)
-    if peak_t >= cfg.temp_warn_c.to_f64() || snap.thermal_state == "Critical" {
+    if m_sen.alarm_enabled && ((temp_thr > 0 && peak_t >= temp_thr.to_f64()) || snap.thermal_state == "Critical") {
         alerts.push(ExtAlertItem {
             priority: 1,
             fingerprint: "hw|temp_high",
             title: "High Thermal Reading (${fmt_fixed_1(peak_t)}°C)",
             subtitle: "Thermal State: ${snap.thermal_state}",
-            body: "Peak sensor reached ${fmt_fixed_1(peak_t)}°C (threshold ${cfg.temp_warn_c}°C).",
-            sound: cfg.alarm_sound.clone(),
-            popup: cfg.alarm_popups,
+            body: "Peak sensor reached ${fmt_fixed_1(peak_t)}°C (threshold ${temp_thr}°C).",
+            sound: resolve_alarm_sound(m_sen.alarm_sound, cfg.alarm_sound),
+            popup: cfg.alarm_popups && m_sen.alarm_popup,
         })
     }
-    if snap.battery_present && !snap.battery_charging && !snap.battery_ac && snap.battery_pct <= cfg.battery_low_pct {
+
+    let m_bat = find_module_config(cfg, "battery")
+    let bat_thr = effective_module_alarm_threshold(cfg, m_bat)
+    if m_bat.alarm_enabled
+        && bat_thr > 0
+        && snap.battery_present
+        && !snap.battery_charging
+        && !snap.battery_ac
+        && snap.battery_pct <= bat_thr
+    {
         alerts.push(ExtAlertItem {
             priority: 1,
             fingerprint: "hw|battery_low",
             title: "Low Battery (${snap.battery_pct}%)",
-            subtitle: "Threshold ${cfg.battery_low_pct}%",
+            subtitle: "Threshold ${bat_thr}%",
             body: "Battery dropped to ${snap.battery_pct}% on battery power (${snap.battery_time_min} min remaining).",
-            sound: cfg.alarm_sound.clone(),
-            popup: cfg.alarm_popups,
+            sound: resolve_alarm_sound(m_bat.alarm_sound, cfg.alarm_sound),
+            popup: cfg.alarm_popups && m_bat.alarm_popup,
         })
     }
+}
+
+fn eval_bluetooth_alert(
+    mut alerts: Vec<ExtAlertItem>,
+    snap: SystemTelemetry,
+    cfg: BloodStatsConfig
+) {
+    let m_bt = find_module_config(cfg, "bluetooth")
+    let bt_thr = effective_module_alarm_threshold(cfg, m_bt)
+    if !m_bt.alarm_enabled || bt_thr <= 0 || snap.bluetooth_devices.is_empty() {
+        return
+    }
+    let low_pct: i64 = 101
+    let low_name = ""
+    let low_txt = ""
+    for d in snap.bluetooth_devices {
+        if !d.connected { continue }
+        let (bat_txt, dev_low) = format_bt_battery(d)
+        if dev_low >= 0 && dev_low < low_pct {
+            low_pct = dev_low
+            low_name = d.name.clone()
+            low_txt = bat_txt
+        }
+    }
+    if low_pct <= bt_thr && !low_name.is_empty() {
+        alerts.push(ExtAlertItem {
+            priority: if low_pct <= 10 { 1 } else { 2 },
+            fingerprint: "hw|bluetooth_low|${low_name}",
+            title: "Low Bluetooth Battery (${low_name}: ${low_pct}%)",
+            subtitle: "Threshold ${bt_thr}%",
+            body: "${low_name} battery is at ${low_txt} (threshold ${bt_thr}%).",
+            sound: resolve_alarm_sound(m_bt.alarm_sound, cfg.alarm_sound),
+            popup: cfg.alarm_popups && m_bt.alarm_popup,
+        })
+    }
+}
+
+fn eval_network_alert(
+    mut alerts: Vec<ExtAlertItem>,
+    snap: SystemTelemetry,
+    cfg: BloodStatsConfig
+) {
+    let m_net = find_module_config(cfg, "net")
+    let net_thr = effective_module_alarm_threshold(cfg, m_net)
+    if !m_net.alarm_enabled || net_thr <= 0 {
+        return
+    }
+    let (iface, _, rx_bps, tx_bps) = select_net_interface(snap, cfg.net_interface)
+    let peak_mbps = (if rx_bps > tx_bps { rx_bps } else { tx_bps }) / 1048576.0
+    if peak_mbps >= net_thr.to_f64() {
+        let if_lbl = if iface.is_empty() { "en0" } else { iface }
+        alerts.push(ExtAlertItem {
+            priority: 2,
+            fingerprint: "hw|net_high",
+            title: "High Network Throughput (${fmt_fixed_1(peak_mbps)} MB/s)",
+            subtitle: "${if_lbl} · Threshold ${net_thr} MB/s",
+            body: "Throughput on ${if_lbl} reached ↓ ${fmt_bytes_rate(rx_bps)} / ↑ ${fmt_bytes_rate(tx_bps)}.",
+            sound: resolve_alarm_sound(m_net.alarm_sound, cfg.alarm_sound),
+            popup: cfg.alarm_popups && m_net.alarm_popup,
+        })
+    }
+}
+
+/// Evaluate local hardware telemetry against per-module configured alarm rules to produce alert items.
+pub fn evaluate_hw_alerts(snap: SystemTelemetry, cfg: BloodStatsConfig) -> Vec<ExtAlertItem> {
+    let alerts: Vec<ExtAlertItem> = []
+    if !cfg.notify_banners && !cfg.alarm_popups {
+        return alerts
+    }
+    eval_cpu_gpu_ram_alerts(mut alerts, snap, cfg)
+    eval_disk_temp_bat_alerts(mut alerts, snap, cfg)
+    eval_bluetooth_alert(mut alerts, snap, cfg)
+    eval_network_alert(mut alerts, snap, cfg)
     alerts
 }

@@ -84,6 +84,50 @@ Discovery rules:
       "default_value": "true",
       "options": [],
       "description": "Display logged-in user count inside the popover card"
+    },
+    {
+      "key": "alarms_enabled",
+      "label": "Enable Alarms",
+      "section": "Alarms",
+      "field_type": "bool",
+      "default_value": "true",
+      "options": [],
+      "description": "Master switch for alerts emitted by this extension"
+    },
+    {
+      "key": "alarm_categories",
+      "label": "Alarm Categories",
+      "section": "Alarms",
+      "field_type": "multi_select",
+      "default_value": "high_load",
+      "options": ["high_load|High 1m Load Average"],
+      "description": "Select which alert categories are enabled"
+    },
+    {
+      "key": "alarm_popup",
+      "label": "Floating Popup on Alarm",
+      "section": "Alarms",
+      "field_type": "bool",
+      "default_value": "false",
+      "options": [],
+      "description": "Show a floating modal dialog in addition to Notification Center banners"
+    },
+    {
+      "key": "alarm_sound",
+      "label": "Alarm Sound",
+      "section": "Alarms",
+      "field_type": "select",
+      "default_value": "Sosumi",
+      "options": [
+        "Sosumi|Sosumi",
+        "Basso|Basso",
+        "Glass|Glass",
+        "Ping|Ping",
+        "Funk|Funk",
+        "Submarine|Submarine",
+        "silent|Disabled (Silent)"
+      ],
+      "description": "Audio chime when an alarm fires (choose Disabled (Silent) to mute)"
     }
   ]
 }
@@ -200,6 +244,33 @@ Plugins whose available options depend on the user's local machine (such as clou
 As soon as `save_config_args` returns `"ok": true`, BloodStats displays `message` in the Config window and immediately triggers a fresh asynchronous `extension-poll` so the menu bar and dropdown reflect the changes right away.
 
 > Built-in **CloudLens Stats** automatically scans `~/.aws/config` locally when opening its Plugin Config GUI, upgrading `aws_profile` to a clickable dropdown populated with every discovered AWS profile.
+
+### 3.3 Per-Metric Alarms, Categories & Silent Audio Convention (v0.5.0)
+
+Every built-in hardware module (`cpu`, `gpu`, `ram`, `disk`, `net`, `battery`, `sensors`, `bluetooth`, `clock`) and every built-in plugin (`cloudlens`, `plasma`, `newsfeed`, `smtp_email`) follows one canonical **`"Alarms"`** section convention in the floating native macOS Config GUI. Third-party extensions are strongly encouraged to adopt the exact same field keys so users get a consistent, predictable alerting experience across every tile:
+
+| Field Key | `field_type` | Default | Purpose |
+|---|---|---|---|
+| `alarms_enabled` | `"bool"` | `"true"` | Master per-plugin alarm switch. When `"false"`, emit `"alerts": []` (silence every category). |
+| `alarm_categories` | `"multi_select"` | `"<cat1>,<cat2>"` | Comma-separated enabled alert categories using `"slug\|Display Label"` options. BloodStats auto-renders native checkboxes with search/filter, **Selected Only**, **Select Shown**, and **Clear**. |
+| `<metric>_alarm_threshold` (or `<metric>_warn_*`) | `"number"` | metric-specific | Numeric threshold with exact unit in `label` (e.g. `"Critical Findings Threshold"`, `"GPU VRAM Threshold (%)"`, `"TLS Cert EOL Threshold (days)"`, `"Unread Mail Threshold"`). |
+| `alarm_popup` | `"bool"` | `"false"` | Whether triggered alerts should request a floating modal macOS popup (`alert.popup = true`). Defaults to `"false"` so routine alerts deliver quiet Notification Center banners without stealing window focus. |
+| `alarm_sound` | `"select"` | `"Sosumi"` / `"Glass"` / `"Ping"` | Per-plugin audio chime. Always include `"silent\|Disabled (Silent)"` in `options`: `["Sosumi\|Sosumi", "Basso\|Basso", "Glass\|Glass", "Ping\|Ping", "Funk\|Funk", "Submarine\|Submarine", "silent\|Disabled (Silent)"]`. Hardware modules also support `"default\|Inherit Global Sound"`. |
+
+#### Host-Side Sound & Popup Dispatch Guarantees
+
+BloodStats enforces strict per-alert sound and popup semantics in its dispatcher (`dispatch_alerts`):
+
+1. **Sound resolution (`resolve_alarm_sound(alert.sound, cfg.alarm_sound)`):**
+   - `"silent"` or `"none"` (case-insensitive) ALWAYS resolves to `"silent"` — BloodStats passes `"silent"` to macOS Notification Center and **never** invokes audio playback.
+   - `"default"` or `""` inherits the user's global `cfg.alarm_sound` (which itself resolves to `"silent"` if set to `"silent"`, `"none"`, or blank).
+   - Any explicit macOS sound name (`"Sosumi"`, `"Basso"`, `"Glass"`, `"Ping"`, `"Funk"`, `"Submarine"`, …) plays at most once per poll batch to avoid overlapping chimes.
+2. **Strict opt-in popups (`cfg.alarm_popups && alert.popup`):**
+   - A floating modal alert dialog is shown **only** when BOTH the global **Floating macOS alert popups** setting (`cfg.alarm_popups`) AND the individual alert's `popup` flag (`alert.popup`) are `true`.
+   - When a popup fires after a notification sound already played — or when the alert's resolved sound is `"silent"` — BloodStats passes `"silent"` to `alert_popup` so sound is never double-played or leaked on silent alerts.
+3. **Hardware per-metric alarms (`open_hw_config:<mod_id>`):**
+   - Every hardware metric card in Vertical Collapse mode, every hardware detail popover header (`Config…`), right-click menu (`Configure Metric & Alarms…`), and Settings (`Configure Alarms…`) opens the same floating native Config window with `"Display"` (`enabled`, `show_in_bar`, `widget_kind`, `show_title`) and `"Alarms"` (`alarm_enabled`, `alarm_threshold`, `alarm_popup`, `alarm_sound`).
+   - Setting `alarm_threshold = 0` uses each metric's smart default: CPU `85%`, GPU `90%`, Memory `88%`, Disk `90%`, Sensors `85°C`, Battery `15%`, Bluetooth accessory `15%`, Network/Clock `0` (off unless set).
 
 ---
 
@@ -321,10 +392,10 @@ BloodStats ships with four built-in `bloodstats.extension.v1` extensions configu
 
 | ID | Name | Purpose | Key `config_schema` Options |
 |---|---|---|---|
-| `plasma` | Plasma GPU | Colab GPU runtime (tier/OptiX/VRAM), provisioning quota (`1m`/`4h`/`24h`), and scheduled job queue via `plasma` CLI | `widget_style`, `menubar_stat`, `show_instance`, `pie_donut`, `pie_include_queued` |
-| `newsfeed` | News Feed | Configurable RSS 2.0, Atom XML, or JSON Feed headlines with clickable article actions & new-headline notifications | `feed_url`, `feed_name`, `max_items`, `widget_style`, `notify_new` |
-| `cloudlens` | CloudLens Stats | Well-Architected cloud posture score, pillar table, findings breakdown, spend & savings via `cloudlens-engine` | `aws_profile`, `region`, `spec_path`, `eval_profile`, `skip_cost`, `auto_scrape`, `widget_style` |
-| `smtp_email` | SMTP & Email | Configurable SMTP (`starttls`/`smtps`/`plain`) latency & TLS certificate expiry monitor, MX/SPF/DMARC DNS auth checks, and optional IMAPS unread inbox counter (passwords loaded only at runtime via macOS Keychain or `BLOODSTATS_MAIL_PASS`) | `smtp_host`, `smtp_port`, `tls_mode`, `mail_domain`, `cert_warn_days`, `imap_host`, `imap_port`, `username`, `keychain_service`, `notify_unread`, `widget_style` |
+| `plasma` | Plasma GPU | Colab GPU runtime (tier/OptiX/VRAM), provisioning quota (`1m`/`4h`/`24h`), and scheduled job queue via `plasma` CLI | `widget_style`, `menubar_stat`, `show_instance`, `pie_donut`, `pie_include_queued`, `alarms_enabled`, `alarm_categories` (`failed_jobs`, `daemon_offline`, `vram_high`), `failed_jobs_threshold`, `vram_alarm_threshold`, `alarm_popup`, `alarm_sound` |
+| `newsfeed` | News Feed | Configurable RSS 2.0, Atom XML, or JSON Feed headlines with clickable article actions & new-headline / fetch-error alerts | `feed_url`, `feed_name`, `max_items`, `widget_style`, `alarms_enabled`, `alarm_categories` (`new_items`, `fetch_error`), `alarm_popup`, `alarm_sound` |
+| `cloudlens` | CloudLens Stats | Well-Architected cloud posture score, pillar table, findings breakdown, spend & savings via `cloudlens-engine` | `aws_profile`, `region`, `spec_path`, `eval_profile`, `skip_cost`, `auto_scrape`, `widget_style`, `alarms_enabled`, `alarm_categories` (`critical_findings`, `high_findings`, `score_drop`), `critical_alarm_threshold`, `high_alarm_threshold`, `score_alarm_threshold`, `alarm_popup`, `alarm_sound` |
+| `smtp_email` | SMTP & Email | Configurable SMTP (`starttls`/`smtps`/`plain`) latency & TLS certificate expiry monitor, MX/SPF/DMARC DNS auth checks, and optional IMAPS unread inbox counter (passwords loaded only at runtime via macOS Keychain or `BLOODSTATS_MAIL_PASS`) | `smtp_host`, `smtp_port`, `tls_mode`, `mail_domain`, `imap_host`, `imap_port`, `username`, `keychain_service`, `widget_style`, `alarms_enabled`, `alarm_categories` (`smtp_down`, `tls_cert_eol`, `dns_auth`, `unread_mail`), `tls_cert_alarm_days`, `unread_alarm_threshold`, `alarm_popup`, `alarm_sound` |
 
 ### 6.3 Popover `gui` Blocks
 
@@ -341,11 +412,11 @@ All blocks inside `gui` are optional — omit empty blocks and BloodStats render
 
 ### 6.4 `alerts`
 
-Emit items in `alerts` when an actionable threshold is breached:
+Emit items in `alerts` when an actionable threshold is breached (honoring `alarms_enabled`, `alarm_categories`, `alarm_popup`, and `alarm_sound` from `BLOODSTATS_CONFIG_JSON` — see Section 3.3):
 - `priority`: `1` (critical / high-priority) or `2` (warning).
-- `fingerprint`: stable deduplication key (e.g. `"myext|host|disk_full"`). BloodStats deduplicates repeated alerts across poll ticks.
-- `sound`: macOS system sound name (`"Sosumi"`, `"Basso"`, `"Glass"`, `"Ping"`, `"Funk"`, `"Submarine"`, or `"silent"`).
-- `popup`: `true` to raise an attention popup in addition to a macOS notification banner (respecting user Settings).
+- `fingerprint`: stable deduplication key (e.g. `"myext|host|disk_full"`). BloodStats deduplicates repeated alerts across poll ticks with a 300 s cooldown.
+- `sound`: macOS system sound name (`"Sosumi"`, `"Basso"`, `"Glass"`, `"Ping"`, `"Funk"`, `"Submarine"`), `"default"` (inherit global), or `"silent"` (strictly mute Notification Center banner, audio playback, and popup).
+- `popup`: `true` to request a floating modal popup in addition to a macOS Notification Center banner. BloodStats only shows a modal dialog when **both** global `cfg.alarm_popups` and `alert.popup` are `true`.
 
 ---
 

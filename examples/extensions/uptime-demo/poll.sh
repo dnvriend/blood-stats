@@ -22,6 +22,10 @@ WIDGET_STYLE="$(read_cfg widget_style dual_label)"
 WARN_LOAD="$(read_cfg warn_load 4.0)"
 SHOW_USERS="$(read_cfg show_users true)"
 WINDOWS="$(read_cfg windows 1m,5m,15m)"
+ALARMS_ENABLED="$(read_cfg alarms_enabled true)"
+ALARM_CATEGORIES="$(read_cfg alarm_categories high_load)"
+ALARM_POPUP="$(read_cfg alarm_popup false)"
+ALARM_SOUND="$(read_cfg alarm_sound Sosumi)"
 
 if [[ "${1:-}" == "--config" ]]; then
     CORES="$(sysctl -n hw.ncpu 2>/dev/null || echo 1)"
@@ -77,6 +81,54 @@ if [[ "${1:-}" == "--config" ]]; then
       "value": "${WIDGET_STYLE}",
       "options": ["dual_label|Dual Label", "dot|Status Dot", "symbol|SF Symbol"],
       "description": "How Uptime & Load appears in the top-right menu bar"
+    },
+    {
+      "key": "alarms_enabled",
+      "label": "Enable Alarms",
+      "section": "Alarms",
+      "field_type": "bool",
+      "default_value": "true",
+      "value": "${ALARMS_ENABLED}",
+      "options": [],
+      "description": "Master switch for Uptime & Load alerts"
+    },
+    {
+      "key": "alarm_categories",
+      "label": "Alarm Categories",
+      "section": "Alarms",
+      "field_type": "multi_select",
+      "default_value": "high_load",
+      "value": "${ALARM_CATEGORIES}",
+      "options": ["high_load|High 1m Load Average"],
+      "description": "Select which Uptime & Load conditions trigger alarms"
+    },
+    {
+      "key": "alarm_popup",
+      "label": "Floating Popup on Alarm",
+      "section": "Alarms",
+      "field_type": "bool",
+      "default_value": "false",
+      "value": "${ALARM_POPUP}",
+      "options": [],
+      "description": "Show a floating modal dialog in addition to the Notification Center banner"
+    },
+    {
+      "key": "alarm_sound",
+      "label": "Alarm Sound",
+      "section": "Alarms",
+      "field_type": "select",
+      "default_value": "Sosumi",
+      "value": "${ALARM_SOUND}",
+      "options": [
+        "Sosumi|Sosumi",
+        "Basso|Basso",
+        "Glass|Glass",
+        "Ping|Ping",
+        "Funk|Funk",
+        "Submarine|Submarine",
+        "silent|Disabled (Silent)"
+      ],
+      "description": "Audio chime when an alarm fires (choose Disabled (Silent) to mute)"
     }
   ]
 }
@@ -122,6 +174,16 @@ fi
 USERS_SUFFIX=""
 if [[ "$SHOW_USERS" != "false" ]]; then
     USERS_SUFFIX="\\nActive sessions: ${USERS_CNT}"
+fi
+
+POPUP_BOOL="false"
+if [[ "$ALARM_POPUP" == "true" ]]; then
+    POPUP_BOOL="true"
+fi
+
+ALERTS_JSON="[]"
+if [[ "$IS_HIGH" == "1" && "$ALARMS_ENABLED" != "false" && ",${ALARM_CATEGORIES}," == *",high_load,"* ]]; then
+    ALERTS_JSON="[{\"priority\":2,\"fingerprint\":\"uptime-demo|high_load\",\"title\":\"High Load Average (${LOAD_1})\",\"subtitle\":\"Threshold ${WARN_LOAD} (${CORES} cores)\",\"body\":\"1m load average reached ${LOAD_1} (5m: ${LOAD_5}, 15m: ${LOAD_15}).\",\"sound\":\"${ALARM_SOUND}\",\"popup\":${POPUP_BOOL}}]"
 fi
 
 cat <<EOF
@@ -178,6 +240,6 @@ cat <<EOF
       }
     ]
   },
-  "alerts": []
+  "alerts": ${ALERTS_JSON}
 }
 EOF

@@ -170,6 +170,45 @@ pub fn cloudlens_builtin_manifest() -> ExtManifest {
                 options: ["donut", "pie", "tachometer", "dual_label", "dot"],
                 description: "How CloudLens Stats appears in the macOS menu bar",
             },
+            plugin_alarm_enable_field("Master switch for CloudLens Well-Architected alerts"),
+            plugin_alarm_categories_field(
+                "critical_findings,score_drop",
+                [
+                    "critical_findings|Critical Findings",
+                    "high_findings|High Findings",
+                    "score_drop|Low Well-Architected Score",
+                ],
+                "Select which CloudLens posture conditions trigger alarms"
+            ),
+            ExtConfigField {
+                key: "critical_alarm_threshold",
+                label: "Critical Findings Threshold",
+                section: "Alarms",
+                field_type: "number",
+                default_value: "1",
+                options: [],
+                description: "Alert when critical findings reach or exceed this count",
+            },
+            ExtConfigField {
+                key: "high_alarm_threshold",
+                label: "High Findings Threshold",
+                section: "Alarms",
+                field_type: "number",
+                default_value: "5",
+                options: [],
+                description: "Alert when high findings reach or exceed this count",
+            },
+            ExtConfigField {
+                key: "score_alarm_threshold",
+                label: "Minimum Score Threshold (%)",
+                section: "Alarms",
+                field_type: "number",
+                default_value: "60",
+                options: [],
+                description: "Alert when Well-Architected score drops below this %",
+            },
+            plugin_alarm_popup_field(),
+            plugin_alarm_sound_field("Sosumi"),
         ],
         builtin: true,
     }
@@ -539,6 +578,57 @@ fn build_cloudlens_table(s: CloudLensMetricsSummary) -> ExtTableSpec {
     }
 }
 
+fn build_cloudlens_alerts(
+    summary: CloudLensMetricsSummary,
+    cfg_entries: Vec<ExtConfigEntry>
+) -> Vec<ExtAlertItem> {
+    let alerts: Vec<ExtAlertItem> = []
+    if !parse_cfg_bool(cfg_entries, "alarms_enabled", true) {
+        return alerts
+    }
+    let cats = ext_config_get(cfg_entries, "alarm_categories", "critical_findings,score_drop")
+    let crit_thr = parse_cfg_i64(cfg_entries, "critical_alarm_threshold", 1, 1, 10000)
+    let high_thr = parse_cfg_i64(cfg_entries, "high_alarm_threshold", 5, 1, 10000)
+    let score_thr = parse_cfg_i64(cfg_entries, "score_alarm_threshold", 60, 1, 100)
+    let popup = parse_cfg_bool(cfg_entries, "alarm_popup", false)
+    let sound = resolve_alarm_sound(ext_config_get(cfg_entries, "alarm_sound", "Sosumi"), "Sosumi")
+
+    if multi_select_contains(cats, "critical_findings") && summary.critical_findings >= crit_thr {
+        alerts.push(ExtAlertItem {
+            priority: 1,
+            fingerprint: "cloudlens|${summary.account_name}|critical",
+            title: "CloudLens Critical Findings (${summary.critical_findings})",
+            subtitle: "${summary.account_name} · Grade ${summary.grade}",
+            body: "Score ${fmt_fixed_1(summary.score)}/100 with ${summary.critical_findings} critical and ${summary.high_findings} high findings (weakest: ${summary.weakest_pillar}).",
+            sound: sound.clone(),
+            popup: popup,
+        })
+    }
+    if multi_select_contains(cats, "high_findings") && summary.high_findings >= high_thr {
+        alerts.push(ExtAlertItem {
+            priority: 2,
+            fingerprint: "cloudlens|${summary.account_name}|high",
+            title: "CloudLens High Findings (${summary.high_findings})",
+            subtitle: "${summary.account_name} · Threshold ${high_thr}",
+            body: "Score ${fmt_fixed_1(summary.score)}/100 with ${summary.high_findings} high findings (weakest: ${summary.weakest_pillar}).",
+            sound: sound.clone(),
+            popup: popup,
+        })
+    }
+    if multi_select_contains(cats, "score_drop") && summary.score < score_thr.to_f64() {
+        alerts.push(ExtAlertItem {
+            priority: if summary.score < 50.0 { 1 } else { 2 },
+            fingerprint: "cloudlens|${summary.account_name}|score_drop",
+            title: "CloudLens Low Score (${fmt_fixed_1(summary.score)}/100)",
+            subtitle: "${summary.account_name} · Minimum ${score_thr}%",
+            body: "Well-Architected score dropped to ${fmt_fixed_1(summary.score)}/100 (Grade ${summary.grade}, weakest: ${summary.weakest_pillar}).",
+            sound: sound,
+            popup: popup,
+        })
+    }
+    alerts
+}
+
 /// Transform `cloudlens-engine eval` `metrics.json` into a full `bloodstats.extension.v1` output.
 pub fn build_cloudlens_extension_output(
     metrics_json: str,
@@ -573,18 +663,7 @@ pub fn build_cloudlens_extension_output(
     let gen_line = if summary.generated_at.is_empty() { "" } else { "\nEvaluated: ${summary.generated_at}" }
     let summary_body = "Account: ${summary.account_name} (${aws_prof} · ${rgn} · profile=${eval_prof})\nGrade: ${summary.grade} · Score: ${fmt_fixed_1(summary.score)}/100 · Status: ${summary.status}\nSpend: ${fmt_fixed_1(summary.monthly_spend)} ${summary.currency}/mo · Potential Savings: ${fmt_fixed_1(summary.monthly_savings)} ${summary.currency}/mo\nCoverage: ${fmt_fixed_1(summary.completeness_pct)}% · Weakest Pillar: ${summary.weakest_pillar}\nFindings: ${summary.critical_findings} Critical · ${summary.high_findings} High · ${summary.medium_findings} Medium · ${summary.low_findings} Low${gen_line}"
 
-    let alerts: Vec<ExtAlertItem> = []
-    if summary.critical_findings > 0 {
-        alerts.push(ExtAlertItem {
-            priority: 1,
-            fingerprint: "cloudlens|${summary.account_name}|critical",
-            title: "CloudLens Critical Findings (${summary.critical_findings})",
-            subtitle: "${summary.account_name} · Grade ${summary.grade}",
-            body: "Score ${fmt_fixed_1(summary.score)}/100 with ${summary.critical_findings} critical and ${summary.high_findings} high findings (weakest: ${summary.weakest_pillar}).",
-            sound: "Sosumi",
-            popup: false,
-        })
-    }
+    let alerts = build_cloudlens_alerts(summary, cfg_entries)
 
     ExtPollOutput {
         api_version: EXTENSION_API_VERSION,

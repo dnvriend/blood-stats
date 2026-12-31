@@ -1,6 +1,6 @@
 namespace blood_stats_core
 
-// Unit tests for blood_stats_core v0.3.0 (`caps: []`, run with `blood test --guard`).
+// Unit tests for blood_stats_core v0.5.0 (`caps: []`, run with `blood test --guard`).
 
 fn sample_telemetry_json() -> str {
     """
@@ -486,7 +486,7 @@ test "bloodstats.extension.v1 manifest, config schema merge, and poll output dec
 
 test "built-in plasma extension provides full PlasmaUI parity" {
     let manifest = plasma_builtin_manifest()
-    assert manifest.id == "plasma" && manifest.builtin && manifest.config_schema.len() == 5u64
+    assert manifest.id == "plasma" && manifest.builtin && manifest.config_schema.len() == 11u64
 
     let status_json = """
 {
@@ -556,7 +556,7 @@ test "built-in plasma extension provides full PlasmaUI parity" {
 
 test "built-in newsfeed extension parses RSS 2.0, Atom XML, JSON Feed, CDATA/entities, and triggers notifications" {
     let manifest = newsfeed_builtin_manifest()
-    assert manifest.id == "newsfeed" && manifest.builtin && manifest.config_schema.len() == 5u64
+    assert manifest.id == "newsfeed" && manifest.builtin && manifest.config_schema.len() == 8u64
 
     // 1. RSS 2.0 with CDATA and XML/HTML entities
     let rss = """
@@ -652,7 +652,7 @@ test "built-in newsfeed extension parses RSS 2.0, Atom XML, JSON Feed, CDATA/ent
 test "built-in cloudlens extension decodes metrics.json (array & map pillars) and renders widgets" {
     let manifest = cloudlens_builtin_manifest()
     assert manifest.id == "cloudlens" && manifest.builtin && manifest.poll_interval_s == 300
-    assert manifest.config_schema.len() == 7u64
+    assert manifest.config_schema.len() == 14u64
 
     let metrics_arr = """
 {
@@ -886,7 +886,7 @@ test "built-in smtp_email extension validates inputs, parses OpenSSL/DNS/IMAPS, 
     assert manifest.widget_defaults.kind == "dot"
     assert manifest.widget_defaults.symbol == "envelope.badge.shield.half.filled"
     assert manifest.widget_defaults.allow_style_override
-    assert manifest.config_schema.len() == 11u64
+    assert manifest.config_schema.len() == 15u64
 
     // 1. Strict hostname, port, IMAP token, curl config & PEM validation
     assert is_safe_hostname("smtp.gmail.com")
@@ -1050,7 +1050,7 @@ issuer= /C=US/O=Google Trust Services/CN=WR2
     assert out_unv.widget.color == COLOR_AMBER && out_unv.alerts.is_empty()
 
     let (out_nodns, _) = build_smtp_email_extension_output(probe, empty_dns, ImapStatusResult {}, -1, cfg_def)
-    assert out_nodns.widget.color == COLOR_AMBER && out_nodns.alerts.is_empty()
+    assert out_nodns.widget.color == COLOR_AMBER && out_nodns.alerts.len() == 1u64 && out_nodns.alerts[0].fingerprint.contains("dns_auth")
 
     let slow_probe = probe.clone()
     slow_probe.latency_ms = 1650
@@ -1412,4 +1412,254 @@ region = eu-central-1
 
     let cl_empty = build_cloudlens_config_discovery("", [])
     assert cl_empty.ok && cl_empty.fields[0].field_type == "text"
+}
+
+test "v0.5.0 per-metric hardware alarm config, sound resolution, discovery GUI schema, and backward-compatible JSON" {
+    // 1. Backward-compatible JSON decoding (v0.4.0 modules without alarm_* fields)
+    let legacy = parse_config_json("""
+{
+  "poll_ms": 1000,
+  "alarm_sound": "Glass",
+  "cpu_warn_pct": 82,
+  "ram_warn_pct": 86,
+  "temp_warn_c": 80,
+  "battery_low_pct": 18,
+  "modules": [
+    {"id": "cpu", "enabled": true, "widget_kind": "sparkline", "show_title": true, "show_in_bar": true, "order": 0},
+    {"id": "gpu", "enabled": true, "widget_kind": "sparkline", "show_title": true, "show_in_bar": true, "order": 1, "alarm_threshold": -5, "alarm_sound": "NONE"}
+  ]
+}
+""")
+    let lcpu = find_module_config(legacy, "cpu")
+    assert lcpu.alarm_enabled && lcpu.alarm_threshold == 0 && !lcpu.alarm_popup && lcpu.alarm_sound == "default"
+    let lgpu = find_module_config(legacy, "gpu")
+    assert lgpu.alarm_threshold == 0 && lgpu.alarm_sound == "silent"
+
+    // 2. Effective module thresholds (smart defaults + global fallbacks + explicit overrides)
+    assert effective_module_alarm_threshold(legacy, lcpu) == 82
+    assert effective_module_alarm_threshold(legacy, lgpu) == 90
+    assert effective_module_alarm_threshold(legacy, find_module_config(legacy, "ram")) == 86
+    assert effective_module_alarm_threshold(legacy, find_module_config(legacy, "disk")) == 90
+    assert effective_module_alarm_threshold(legacy, find_module_config(legacy, "sensors")) == 80
+    assert effective_module_alarm_threshold(legacy, find_module_config(legacy, "battery")) == 18
+    assert effective_module_alarm_threshold(legacy, find_module_config(legacy, "bluetooth")) == 15
+    assert effective_module_alarm_threshold(legacy, find_module_config(legacy, "net")) == 0
+    assert effective_module_alarm_threshold(legacy, find_module_config(legacy, "clock")) == 0
+
+    let custom_gpu = lgpu.clone()
+    custom_gpu.alarm_threshold = 75
+    assert effective_module_alarm_threshold(legacy, custom_gpu) == 75
+
+    // 3. resolve_alarm_sound & option lists
+    assert resolve_alarm_sound("silent", "Sosumi") == "silent"
+    assert resolve_alarm_sound("none", "Sosumi") == "silent"
+    assert resolve_alarm_sound("SILENT", "Glass") == "silent"
+    assert resolve_alarm_sound("default", "Glass") == "Glass"
+    assert resolve_alarm_sound("", "Ping") == "Ping"
+    assert resolve_alarm_sound("default", "silent") == "silent"
+    assert resolve_alarm_sound("default", "none") == "silent"
+    assert resolve_alarm_sound("", "") == "silent"
+    assert resolve_alarm_sound("Submarine", "Sosumi") == "Submarine"
+
+    let hw_opts = alarm_sound_options()
+    assert hw_opts.len() == 8u64 && hw_opts[0] == "default|Inherit Global Sound" && hw_opts[7] == "silent|Disabled (Silent)"
+    let plug_opts = plugin_alarm_sound_options()
+    assert plug_opts.len() == 7u64 && plug_opts[0] == "Sosumi|Sosumi" && plug_opts[6] == "silent|Disabled (Silent)"
+
+    // 4. hw_metric_symbol, build_hw_metric_config_discovery & apply_hw_metric_config_entries
+    assert hw_metric_symbol("cpu") == "cpu" && hw_metric_symbol("gpu") == "display" && hw_metric_symbol("ram") == "memorychip"
+    assert hw_metric_symbol("disk") == "internaldrive" && hw_metric_symbol("net") == "network" && hw_metric_symbol("battery") == "battery.75"
+    assert hw_metric_symbol("sensors") == "thermometer.medium" && hw_metric_symbol("bluetooth") == "wave.3.right" && hw_metric_symbol("clock") == "clock"
+
+    let cfg = default_config()
+    let cpu_disc = build_hw_metric_config_discovery(cfg, "cpu")
+    assert cpu_disc.ok && cpu_disc.title == "CPU Configuration" && cpu_disc.fields.len() == 8u64
+    let secs = collect_config_sections(cpu_disc.fields)
+    assert secs.len() == 2u64 && secs[0] == "Display" && secs[1] == "Alarms"
+    assert cpu_disc.fields[5].key == "alarm_threshold" && cpu_disc.fields[5].label == "CPU Utilization Threshold (%)" && cpu_disc.fields[5].value == "85"
+    assert cpu_disc.fields[7].key == "alarm_sound" && cpu_disc.fields[7].options.len() == 8u64
+
+    let gpu_disc = build_hw_metric_config_discovery(cfg, "gpu")
+    assert gpu_disc.fields[5].label == "GPU Utilization Threshold (%)" && gpu_disc.fields[5].value == "90"
+    assert build_hw_metric_config_discovery(cfg, "ram").fields[5].label == "Memory Used Threshold (%)"
+    assert build_hw_metric_config_discovery(cfg, "disk").fields[5].label == "Disk Used Threshold (%)"
+    assert build_hw_metric_config_discovery(cfg, "sensors").fields[5].label == "Peak Temp Threshold (°C)"
+    assert build_hw_metric_config_discovery(cfg, "battery").fields[5].label == "Low Battery Threshold (%)"
+    assert build_hw_metric_config_discovery(cfg, "bluetooth").fields[5].label == "Low Bluetooth Accessory Battery (%)"
+    assert build_hw_metric_config_discovery(cfg, "net").fields[5].value == "0"
+    assert build_hw_metric_config_discovery(cfg, "clock").fields[5].value == "0"
+
+    assert !apply_hw_metric_config_entries(mut cfg, "  ", [])
+    assert apply_hw_metric_config_entries(mut cfg, "gpu", [
+        ExtConfigEntry { key: "enabled", value: "true" },
+        ExtConfigEntry { key: "show_in_bar", value: "false" },
+        ExtConfigEntry { key: "widget_kind", value: "tachometer" },
+        ExtConfigEntry { key: "show_title", value: "false" },
+        ExtConfigEntry { key: "alarm_enabled", value: "true" },
+        ExtConfigEntry { key: "alarm_threshold", value: "70" },
+        ExtConfigEntry { key: "alarm_popup", value: "true" },
+        ExtConfigEntry { key: "alarm_sound", value: "silent" },
+    ])
+    let saved_gpu = find_module_config(cfg, "gpu")
+    assert saved_gpu.enabled && !saved_gpu.show_in_bar && saved_gpu.widget_kind == "tachometer" && !saved_gpu.show_title
+    assert saved_gpu.alarm_enabled && saved_gpu.alarm_threshold == 70 && saved_gpu.alarm_popup && saved_gpu.alarm_sound == "silent"
+
+    // JSON round-trip preserves all ModuleConfig alarm fields
+    let rt_cfg = parse_config_json(encode_config_json(cfg))
+    assert rt_cfg == cfg
+
+    // 5. evaluate_hw_alerts: all 7 hardware metrics + alarm_enabled=false + custom threshold + silent + popup + optional net
+    let snap = parse_telemetry_json(sample_telemetry_json())
+    snap.cpu_total_pct = 90.0
+    snap.gpu_util_pct = 75.0
+    snap.ram_used_pct = 91.0
+    snap.volumes[0].used_pct = 93.0
+    snap.cpu_temp_c = 89.0
+    snap.battery_pct = 12
+    snap.battery_charging = false
+    snap.battery_ac = false
+    snap.bluetooth_devices[1].battery_pct = 10
+    snap.net_rx_bps = 20971520.0
+
+    // Disable CPU alarm, silence GPU alarm with popup=true, enable net alarm at 15 MB/s
+    assert apply_hw_metric_config_entries(mut cfg, "cpu", [
+        ExtConfigEntry { key: "alarm_enabled", value: "false" },
+    ])
+    assert apply_hw_metric_config_entries(mut cfg, "disk", [
+        ExtConfigEntry { key: "alarm_sound", value: "Basso" },
+        ExtConfigEntry { key: "alarm_popup", value: "false" },
+    ])
+    assert apply_hw_metric_config_entries(mut cfg, "net", [
+        ExtConfigEntry { key: "alarm_threshold", value: "15" },
+        ExtConfigEntry { key: "alarm_sound", value: "Ping" },
+    ])
+    let hw_alerts = evaluate_hw_alerts(snap, cfg)
+    // GPU, RAM, Disk, Sensors, Battery, Bluetooth, Net = 7 alerts (CPU disabled!)
+    assert hw_alerts.len() == 7u64
+    assert hw_alerts[0].fingerprint == "hw|gpu_high" && hw_alerts[0].sound == "silent" && hw_alerts[0].popup
+    assert hw_alerts[1].fingerprint == "hw|ram_high" && hw_alerts[1].sound == "Sosumi" && !hw_alerts[1].popup
+    assert hw_alerts[2].fingerprint == "hw|disk_high" && hw_alerts[2].sound == "Basso" && !hw_alerts[2].popup
+    assert hw_alerts[3].fingerprint == "hw|temp_high"
+    assert hw_alerts[4].fingerprint == "hw|battery_low"
+    assert hw_alerts[5].fingerprint == "hw|bluetooth_low|Keychron Q1" && hw_alerts[5].priority == 1
+    assert hw_alerts[6].fingerprint == "hw|net_high" && hw_alerts[6].sound == "Ping"
+}
+
+test "v0.5.0 built-in plugins enforce alarms_enabled, alarm_categories, thresholds, popup, and silent audio" {
+    // 1. CloudLens: critical_findings, high_findings, score_drop + silent + popup + alarms_enabled=false
+    let cl_m = cloudlens_builtin_manifest()
+    let cl_metrics = """
+{
+  "generated_at": "2026-12-31T12:00:00Z",
+  "display_currency": "EUR",
+  "overall": {
+    "status": "RED",
+    "score": 48.0,
+    "grade": "D",
+    "weakest_pillar": "Security",
+    "finding_counts": {"critical": 2, "high": 6, "medium": 4, "low": 2}
+  }
+}
+"""
+    let cl_all_cfg = merge_ext_config(
+        cl_m.config_schema,
+        "{\"alarms_enabled\":true,\"alarm_categories\":\"critical_findings,high_findings,score_drop\",\"critical_alarm_threshold\":\"2\",\"high_alarm_threshold\":\"5\",\"score_alarm_threshold\":\"60\",\"alarm_popup\":true,\"alarm_sound\":\"silent\"}"
+    )
+    let cl_out = build_cloudlens_extension_output(cl_metrics, "", cl_all_cfg)
+    assert cl_out.alerts.len() == 3u64
+    assert cl_out.alerts[0].fingerprint.contains("|critical") && cl_out.alerts[0].sound == "silent" && cl_out.alerts[0].popup
+    assert cl_out.alerts[1].fingerprint.contains("|high") && cl_out.alerts[1].sound == "silent" && cl_out.alerts[1].popup
+    assert cl_out.alerts[2].fingerprint.contains("|score_drop") && cl_out.alerts[2].priority == 1 && cl_out.alerts[2].sound == "silent"
+
+    let cl_off_cfg = merge_ext_config(cl_m.config_schema, "{\"alarms_enabled\":false}")
+    assert build_cloudlens_extension_output(cl_metrics, "", cl_off_cfg).alerts.is_empty()
+
+    let cl_high_thr = merge_ext_config(cl_m.config_schema, "{\"alarm_categories\":\"critical_findings,high_findings\",\"critical_alarm_threshold\":\"5\",\"high_alarm_threshold\":\"10\"}")
+    assert build_cloudlens_extension_output(cl_metrics, "", cl_high_thr).alerts.is_empty()
+
+    // 2. Plasma: failed_jobs, daemon_offline, vram_high + silent + popup + alarms_enabled=false
+    let pl_m = plasma_builtin_manifest()
+    let pl_bad = """
+{
+  "ok": true,
+  "daemon": {"alive": false, "pid": 0, "phase": "STOPPED", "status_msg": "", "profile": "default"},
+  "runtime": {
+    "active": true, "tier": "L4", "shape": "SHAPE_STANDARD",
+    "gpu_name": "NVIDIA L4", "vram_total_mib": 24000, "vram_used_mib": 22800,
+    "gpu_util_pct": 88, "gpu_temp_c": 70, "active_job_key": "JOB-7"
+  },
+  "queue": {"queued": 1, "running": 0, "succeeded": 2, "failed": 3, "cancelled": 0}
+}
+"""
+    let pl_all_cfg = merge_ext_config(
+        pl_m.config_schema,
+        "{\"alarms_enabled\":true,\"alarm_categories\":\"failed_jobs,daemon_offline,vram_high\",\"failed_jobs_threshold\":\"2\",\"vram_alarm_threshold\":\"90\",\"alarm_popup\":true,\"alarm_sound\":\"silent\"}"
+    )
+    let pl_out = build_plasma_extension_output(pl_bad, "", pl_all_cfg)
+    assert pl_out.alerts.len() == 3u64
+    assert pl_out.alerts[0].fingerprint == "plasma|failed_jobs|3" && pl_out.alerts[0].sound == "silent" && pl_out.alerts[0].popup
+    assert pl_out.alerts[1].fingerprint == "plasma|daemon_offline" && pl_out.alerts[1].sound == "silent"
+    assert pl_out.alerts[2].fingerprint == "plasma|vram_high|L4" && pl_out.alerts[2].sound == "silent"
+
+    let pl_off_cfg = merge_ext_config(pl_m.config_schema, "{\"alarms_enabled\":false}")
+    assert build_plasma_extension_output(pl_bad, "", pl_off_cfg).alerts.is_empty()
+
+    let pl_only_vram = merge_ext_config(pl_m.config_schema, "{\"alarm_categories\":\"vram_high\",\"vram_alarm_threshold\":\"99\"}")
+    assert build_plasma_extension_output(pl_bad, "", pl_only_vram).alerts.is_empty()
+
+    // 3. Newsfeed: new_items, fetch_error + Glass default + silent + alarms_enabled=false
+    let nf_m = newsfeed_builtin_manifest()
+    let nf_feed = "{\"items\":[{\"title\":\"Breaking Release\",\"url\":\"https://example.com/1\"}]}"
+    let nf_def = merge_ext_config(nf_m.config_schema, "{\"feed_name\":\"Tech\"}")
+    let (nf_new, _) = build_newsfeed_extension_output(nf_feed, true, "", "Older Story", nf_def)
+    assert nf_new.alerts.len() == 1u64 && nf_new.alerts[0].sound == "Glass" && !nf_new.alerts[0].popup
+
+    let nf_err_cfg = merge_ext_config(
+        nf_m.config_schema,
+        "{\"feed_name\":\"Tech\",\"alarm_categories\":\"fetch_error\",\"alarm_popup\":true,\"alarm_sound\":\"silent\"}"
+    )
+    let (nf_err, _) = build_newsfeed_extension_output("", false, "HTTP 502", "Older Story", nf_err_cfg)
+    assert nf_err.alerts.len() == 1u64 && nf_err.alerts[0].fingerprint == "newsfeed|Tech|fetch_error"
+    assert nf_err.alerts[0].sound == "silent" && nf_err.alerts[0].popup
+
+    let nf_off_cfg = merge_ext_config(nf_m.config_schema, "{\"alarms_enabled\":false,\"alarm_categories\":\"new_items,fetch_error\"}")
+    let (nf_muted_new, _) = build_newsfeed_extension_output(nf_feed, true, "", "Older Story", nf_off_cfg)
+    assert nf_muted_new.alerts.is_empty()
+    let (nf_muted_err, _) = build_newsfeed_extension_output("", false, "HTTP 502", "Older Story", nf_off_cfg)
+    assert nf_muted_err.alerts.is_empty()
+
+    // 4. SMTP Email: smtp_down, tls_cert_eol, dns_auth, unread_mail + thresholds + silent + alarms_enabled=false
+    let sm_m = smtp_email_builtin_manifest()
+    let ok_probe = SmtpProbeResult {
+        connected: true,
+        tls_protocol: "TLSv1.3",
+        verify_ok: true,
+        cert_days_left: 10,
+        cert_not_after: "Jan 10 00:00:00 2027 GMT",
+        latency_ms: 45,
+    }
+    let bad_dns = DnsMailAuthResult { mx_count: 0, has_spf: false, has_dmarc: false }
+    let imap_5 = ImapStatusResult { ok: true, messages: 20, unseen: 5 }
+
+    let sm_cfg = merge_ext_config(
+        sm_m.config_schema,
+        "{\"imap_host\":\"imap.example.com\",\"tls_cert_alarm_days\":\"14\",\"unread_alarm_threshold\":\"5\",\"alarm_popup\":true,\"alarm_sound\":\"silent\"}"
+    )
+    let (sm_out, _) = build_smtp_email_extension_output(ok_probe, bad_dns, imap_5, 2, sm_cfg)
+    assert sm_out.alerts.len() == 3u64
+    assert sm_out.alerts[0].fingerprint.contains("|cert|") && sm_out.alerts[0].sound == "silent" && sm_out.alerts[0].popup
+    assert sm_out.alerts[1].fingerprint.contains("|dns_auth|") && sm_out.alerts[1].sound == "silent"
+    assert sm_out.alerts[2].fingerprint.contains("|unread|") && sm_out.alerts[2].sound == "silent"
+
+    // Unread threshold gate (unseen 5 < threshold 10 -> no unread alert) & category filtering
+    let sm_thr_cfg = merge_ext_config(
+        sm_m.config_schema,
+        "{\"imap_host\":\"imap.example.com\",\"alarm_categories\":\"unread_mail\",\"unread_alarm_threshold\":\"10\"}"
+    )
+    let (sm_below, _) = build_smtp_email_extension_output(ok_probe, bad_dns, imap_5, 2, sm_thr_cfg)
+    assert sm_below.alerts.is_empty()
+
+    let sm_off_cfg = merge_ext_config(sm_m.config_schema, "{\"alarms_enabled\":false}")
+    let (sm_off, _) = build_smtp_email_extension_output(SmtpProbeResult { connected: false }, bad_dns, imap_5, 2, sm_off_cfg)
+    assert sm_off.alerts.is_empty()
 }

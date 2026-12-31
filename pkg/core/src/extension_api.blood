@@ -756,6 +756,90 @@ pub fn ext_config_get(entries: Vec<ExtConfigEntry>, key: str, fallback: str) -> 
     fallback.clone()
 }
 
+/// Read a boolean extension setting (`"true"` / `"false"`), returning `fallback` if missing or unrecognized.
+pub fn parse_cfg_bool(entries: Vec<ExtConfigEntry>, key: str, fallback: bool) -> bool {
+    let fb = if fallback { "true" } else { "false" }
+    let raw = ext_config_get(entries, key, fb).trim().lower()
+    if raw == "true" || raw == "1" || raw == "yes" {
+        true
+    } else if raw == "false" || raw == "0" || raw == "no" {
+        false
+    } else {
+        fallback
+    }
+}
+
+/// Read an integer extension setting clamped to `[lo, hi]`, returning `fallback` on empty or invalid text.
+pub fn parse_cfg_i64(entries: Vec<ExtConfigEntry>, key: str, fallback: i64, lo: i64, hi: i64) -> i64 {
+    let raw = ext_config_get(entries, key, "").trim().clone()
+    if raw.is_empty() {
+        return fallback
+    }
+    let v = try {
+        std.text.parse_i64(raw)?
+    } catch {
+        std.Malformed { .. } => return fallback,
+        std.Overflow { .. } => return fallback,
+    }
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+/// Shared alarm `ExtConfigField` builders for consistent `"Alarms"` sections across built-in plugins.
+pub fn plugin_alarm_enable_field(desc: str) -> ExtConfigField {
+    ExtConfigField {
+        key: "alarms_enabled",
+        label: "Enable Alarms",
+        section: "Alarms",
+        field_type: "bool",
+        default_value: "true",
+        options: [],
+        description: desc.clone(),
+    }
+}
+
+/// Shared `alarm_categories` `multi_select` field builder for built-in plugins.
+pub fn plugin_alarm_categories_field(
+    default_csv: str,
+    options: Vec<str>,
+    desc: str
+) -> ExtConfigField {
+    ExtConfigField {
+        key: "alarm_categories",
+        label: "Alarm Categories",
+        section: "Alarms",
+        field_type: "multi_select",
+        default_value: default_csv.clone(),
+        options: options.clone(),
+        description: desc.clone(),
+    }
+}
+
+/// Shared `alarm_popup` field builder for built-in plugins.
+pub fn plugin_alarm_popup_field() -> ExtConfigField {
+    ExtConfigField {
+        key: "alarm_popup",
+        label: "Floating Popup on Alarm",
+        section: "Alarms",
+        field_type: "bool",
+        default_value: "false",
+        options: [],
+        description: "Show a floating modal dialog in addition to the Notification Center banner",
+    }
+}
+
+/// Shared `alarm_sound` field builder (`"silent|Disabled (Silent)"` included) for built-in plugins.
+pub fn plugin_alarm_sound_field(default_sound: str) -> ExtConfigField {
+    ExtConfigField {
+        key: "alarm_sound",
+        label: "Alarm Sound",
+        section: "Alarms",
+        field_type: "select",
+        default_value: default_sound.clone(),
+        options: plugin_alarm_sound_options(),
+        description: "Audio chime when an alarm fires (choose Disabled (Silent) to mute)",
+    }
+}
+
 /// Update (or insert) an extension setting key/value pair in-place.
 pub fn ext_config_set(mut entries: Vec<ExtConfigEntry>, key: str, val: str) {
     let i: u64 = 0u64
@@ -930,6 +1014,36 @@ pub fn plasma_builtin_manifest() -> ExtManifest {
                 options: [],
                 description: "Include queued jobs slice in the Retina pie/donut chart",
             },
+            plugin_alarm_enable_field("Master switch for Plasma GPU alerts"),
+            plugin_alarm_categories_field(
+                "failed_jobs,daemon_offline",
+                [
+                    "failed_jobs|Failed GPU Jobs",
+                    "daemon_offline|Daemon Offline",
+                    "vram_high|High GPU VRAM %",
+                ],
+                "Select which Plasma GPU conditions trigger alarms"
+            ),
+            ExtConfigField {
+                key: "failed_jobs_threshold",
+                label: "Failed Jobs Threshold",
+                section: "Alarms",
+                field_type: "number",
+                default_value: "1",
+                options: [],
+                description: "Alert when failed job count reaches or exceeds this number",
+            },
+            ExtConfigField {
+                key: "vram_alarm_threshold",
+                label: "GPU VRAM Threshold (%)",
+                section: "Alarms",
+                field_type: "number",
+                default_value: "92",
+                options: [],
+                description: "Alert when active GPU VRAM usage reaches or exceeds this %",
+            },
+            plugin_alarm_popup_field(),
+            plugin_alarm_sound_field("Sosumi"),
         ],
         builtin: true,
     }
@@ -1107,21 +1221,69 @@ fn join_plasma_title(primary: str, inst_part: str) -> str {
     }
 }
 
-fn plasma_alerts(rt: PlasmaRuntimeDto, inst: str) -> Vec<ExtAlertItem> {
-    if !rt.active || rt.gpu_temp_c < 90 {
-        return []
+fn plasma_alerts(
+    dto: PlasmaStatusDto,
+    q: PlasmaQueueCountsDto,
+    inst: str,
+    vram_pct: i64,
+    cfg_entries: Vec<ExtConfigEntry>
+) -> Vec<ExtAlertItem> {
+    let alerts: Vec<ExtAlertItem> = []
+    if !parse_cfg_bool(cfg_entries, "alarms_enabled", true) {
+        return alerts
     }
-    [
-        ExtAlertItem {
+    let cats = ext_config_get(cfg_entries, "alarm_categories", "failed_jobs,daemon_offline")
+    let failed_thr = parse_cfg_i64(cfg_entries, "failed_jobs_threshold", 1, 1, 10000)
+    let vram_thr = parse_cfg_i64(cfg_entries, "vram_alarm_threshold", 92, 1, 100)
+    let popup = parse_cfg_bool(cfg_entries, "alarm_popup", false)
+    let sound = resolve_alarm_sound(ext_config_get(cfg_entries, "alarm_sound", "Sosumi"), "Sosumi")
+
+    if multi_select_contains(cats, "failed_jobs") && q.failed.to_i64() >= failed_thr {
+        alerts.push(ExtAlertItem {
+            priority: 1,
+            fingerprint: "plasma|failed_jobs|${q.failed}",
+            title: "Plasma Failed GPU Jobs (${q.failed})",
+            subtitle: "${inst} · Threshold ${failed_thr}",
+            body: "${q.failed} failed job(s) in Plasma queue (${q.running} running, ${q.queued} queued).",
+            sound: sound.clone(),
+            popup: popup,
+        })
+    }
+    if multi_select_contains(cats, "daemon_offline") && !dto.daemon.alive {
+        alerts.push(ExtAlertItem {
+            priority: 1,
+            fingerprint: "plasma|daemon_offline",
+            title: "Plasma Daemon Offline",
+            subtitle: "Phase: ${dto.daemon.phase}",
+            body: "Plasma GPU daemon is not running (run: plasma daemon start).",
+            sound: sound.clone(),
+            popup: popup,
+        })
+    }
+    let rt = dto.runtime
+    if multi_select_contains(cats, "vram_high") && rt.active && vram_pct >= vram_thr {
+        alerts.push(ExtAlertItem {
+            priority: if vram_pct >= 98 { 1 } else { 2 },
+            fingerprint: "plasma|vram_high|${inst}",
+            title: "Plasma High GPU VRAM (${vram_pct}%)",
+            subtitle: "${inst} · Threshold ${vram_thr}%",
+            body: "${rt.gpu_name} VRAM reached ${rt.vram_used_mib}/${rt.vram_total_mib} MiB (${vram_pct}%).",
+            sound: sound.clone(),
+            popup: popup,
+        })
+    }
+    if !cats.trim().is_empty() && rt.active && rt.gpu_temp_c >= 90 {
+        alerts.push(ExtAlertItem {
             priority: 1,
             fingerprint: "plasma|gpu_temp|${inst}",
             title: "Plasma GPU High Temp (${inst})",
             subtitle: "${rt.gpu_temp_c}°C",
             body: "${rt.gpu_name} reached ${rt.gpu_temp_c}°C on active job ${rt.active_job_key}.",
-            sound: "Sosumi",
-            popup: true,
-        },
-    ]
+            sound: sound,
+            popup: popup,
+        })
+    }
+    alerts
 }
 
 /// Transform `plasma status --json` and `plasma jobs --json` into a full `bloodstats.extension.v1` output.
@@ -1174,7 +1336,7 @@ pub fn build_plasma_extension_output(
     for sl in slices {
         chart_pts.push([sl.label.clone(), "${sl.value.to_i64()}", sl.color.clone()])
     }
-    let alerts = plasma_alerts(dto.runtime, inst)
+    let alerts = plasma_alerts(dto, q, inst, vram_pct, cfg_entries)
     let rt_util = dto.runtime.gpu_util_pct
     let rt_temp = dto.runtime.gpu_temp_c
     let rt_vram_used = dto.runtime.vram_used_mib

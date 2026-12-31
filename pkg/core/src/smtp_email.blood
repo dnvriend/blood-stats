@@ -48,9 +48,13 @@ priv struct SmtpEvalCtx {
     tls_mode: str = "starttls"
     mail_domain: str = ""
     cert_warn_days: i64 = 14
+    unread_threshold: i64 = 1
     imap_host: str = ""
     imap_port: i64 = 993
-    notify_unread: bool = false
+    alarms_enabled: bool = true
+    alarm_categories: str = "smtp_down,tls_cert_eol,dns_auth,unread_mail"
+    alarm_popup: bool = false
+    alarm_sound: str = "Ping"
     style: str = "dot"
     tls_neg: bool = false
     cert_known: bool = false
@@ -87,6 +91,7 @@ pub fn smtp_email_builtin_manifest() -> ExtManifest {
             ExtConfigField {
                 key: "smtp_host",
                 label: "SMTP Host",
+                section: "SMTP & TLS",
                 field_type: "string",
                 default_value: "smtp.gmail.com",
                 options: [],
@@ -95,6 +100,7 @@ pub fn smtp_email_builtin_manifest() -> ExtManifest {
             ExtConfigField {
                 key: "smtp_port",
                 label: "SMTP Port",
+                section: "SMTP & TLS",
                 field_type: "int",
                 default_value: "587",
                 options: [],
@@ -103,6 +109,7 @@ pub fn smtp_email_builtin_manifest() -> ExtManifest {
             ExtConfigField {
                 key: "tls_mode",
                 label: "TLS Mode",
+                section: "SMTP & TLS",
                 field_type: "select",
                 default_value: "starttls",
                 options: ["starttls", "smtps", "plain"],
@@ -111,22 +118,16 @@ pub fn smtp_email_builtin_manifest() -> ExtManifest {
             ExtConfigField {
                 key: "mail_domain",
                 label: "Mail Domain",
+                section: "DNS & Mailbox",
                 field_type: "string",
                 default_value: "gmail.com",
                 options: [],
                 description: "Optional domain to check MX, SPF & DMARC DNS records (blank to skip)",
             },
             ExtConfigField {
-                key: "cert_warn_days",
-                label: "Cert Warn Days",
-                field_type: "int",
-                default_value: "14",
-                options: [],
-                description: "Alert (Prio-1) when SMTP TLS certificate expires within N days",
-            },
-            ExtConfigField {
                 key: "imap_host",
                 label: "IMAPS Host",
+                section: "DNS & Mailbox",
                 field_type: "string",
                 default_value: "",
                 options: [],
@@ -135,6 +136,7 @@ pub fn smtp_email_builtin_manifest() -> ExtManifest {
             ExtConfigField {
                 key: "imap_port",
                 label: "IMAPS Port",
+                section: "DNS & Mailbox",
                 field_type: "int",
                 default_value: "993",
                 options: [],
@@ -143,6 +145,7 @@ pub fn smtp_email_builtin_manifest() -> ExtManifest {
             ExtConfigField {
                 key: "username",
                 label: "Mailbox Username",
+                section: "DNS & Mailbox",
                 field_type: "string",
                 default_value: "",
                 options: [],
@@ -151,27 +154,52 @@ pub fn smtp_email_builtin_manifest() -> ExtManifest {
             ExtConfigField {
                 key: "keychain_service",
                 label: "Keychain Service",
+                section: "DNS & Mailbox",
                 field_type: "string",
                 default_value: "",
                 options: [],
                 description: "macOS Keychain service name storing mailbox password (never saved in config)",
             },
             ExtConfigField {
-                key: "notify_unread",
-                label: "Notify on Unread",
-                field_type: "bool",
-                default_value: "false",
-                options: [],
-                description: "Post a macOS Notification banner when unread count increases",
-            },
-            ExtConfigField {
                 key: "widget_style",
                 label: "Menu Bar Widget",
+                section: "Menu Bar",
                 field_type: "select",
                 default_value: "dot",
                 options: ["dot", "dual_label", "symbol", "tachometer"],
                 description: "How SMTP/Email status renders in the menu bar",
             },
+            plugin_alarm_enable_field("Master switch for SMTP & Email alerts"),
+            plugin_alarm_categories_field(
+                "smtp_down,tls_cert_eol,dns_auth,unread_mail",
+                [
+                    "smtp_down|SMTP Unreachable",
+                    "tls_cert_eol|TLS Certificate EOL",
+                    "dns_auth|SPF / DMARC / MX Failure",
+                    "unread_mail|New Unread Mail",
+                ],
+                "Select which SMTP, TLS, DNS auth, and mailbox conditions trigger alarms"
+            ),
+            ExtConfigField {
+                key: "tls_cert_alarm_days",
+                label: "TLS Cert EOL Threshold (days)",
+                section: "Alarms",
+                field_type: "number",
+                default_value: "14",
+                options: [],
+                description: "Alert (Prio-1) when SMTP TLS certificate expires within N days",
+            },
+            ExtConfigField {
+                key: "unread_alarm_threshold",
+                label: "Unread Mail Threshold",
+                section: "Alarms",
+                field_type: "number",
+                default_value: "1",
+                options: [],
+                description: "Alert when unread inbox count increases and reaches at least N messages",
+            },
+            plugin_alarm_popup_field(),
+            plugin_alarm_sound_field("Ping"),
         ],
         builtin: true,
     }
@@ -911,7 +939,13 @@ priv fn build_eval_ctx(
     let host_raw = ext_config_get(cfg_entries, "smtp_host", "smtp.gmail.com").trim().clone()
     let mode_raw = ext_config_get(cfg_entries, "tls_mode", "starttls").trim().lower()
     let mail_dom = ext_config_get(cfg_entries, "mail_domain", "gmail.com").trim().clone()
-    let warn_days = parse_cert_warn_days(ext_config_get(cfg_entries, "cert_warn_days", "14"))
+    let raw_cert_days = ext_config_get(
+        cfg_entries,
+        "tls_cert_alarm_days",
+        ext_config_get(cfg_entries, "cert_warn_days", "14")
+    )
+    let warn_days = parse_cert_warn_days(raw_cert_days)
+    let unread_thr = parse_cfg_i64(cfg_entries, "unread_alarm_threshold", 1, 1, 10000)
     let tls_neg = !smtp.tls_protocol.trim().is_empty()
     let cert_known = smtp.cert_days_left >= -9999
     SmtpEvalCtx {
@@ -920,9 +954,13 @@ priv fn build_eval_ctx(
         tls_mode: if mode_raw == "smtps" || mode_raw == "plain" { mode_raw } else { "starttls" },
         mail_domain: mail_dom.clone(),
         cert_warn_days: warn_days,
+        unread_threshold: unread_thr,
         imap_host: ext_config_get(cfg_entries, "imap_host", "").trim().clone(),
         imap_port: parse_port_clamped(ext_config_get(cfg_entries, "imap_port", "993"), 993),
-        notify_unread: ext_config_get(cfg_entries, "notify_unread", "false").trim().lower() == "true",
+        alarms_enabled: parse_cfg_bool(cfg_entries, "alarms_enabled", true),
+        alarm_categories: ext_config_get(cfg_entries, "alarm_categories", "smtp_down,tls_cert_eol,dns_auth,unread_mail"),
+        alarm_popup: parse_cfg_bool(cfg_entries, "alarm_popup", false),
+        alarm_sound: resolve_alarm_sound(ext_config_get(cfg_entries, "alarm_sound", "Ping"), "Ping"),
         style: normalize_widget_kind(ext_config_get(cfg_entries, "widget_style", "dot"), "dot"),
         tls_neg: tls_neg,
         cert_known: cert_known,
@@ -1067,9 +1105,26 @@ priv fn build_smtp_checks_table(smtp: SmtpProbeResult, dns: DnsMailAuthResult, i
     }
 }
 
-priv fn build_smtp_alerts(smtp: SmtpProbeResult, imap: ImapStatusResult, prev_unseen: i64, ctx: SmtpEvalCtx) -> Vec<ExtAlertItem> {
+priv fn missing_dns_auth_label(dns: DnsMailAuthResult) -> str {
+    let parts: Vec<str> = []
+    if dns.mx_count <= 0 { parts.push("MX") }
+    if !dns.has_spf { parts.push("SPF") }
+    if !dns.has_dmarc { parts.push("DMARC") }
+    join_caps(parts)
+}
+
+priv fn build_smtp_alerts(
+    smtp: SmtpProbeResult,
+    dns: DnsMailAuthResult,
+    imap: ImapStatusResult,
+    prev_unseen: i64,
+    ctx: SmtpEvalCtx
+) -> Vec<ExtAlertItem> {
     let alerts: Vec<ExtAlertItem> = []
-    if !smtp.connected {
+    if !ctx.alarms_enabled {
+        return alerts
+    }
+    if !smtp.connected && multi_select_contains(ctx.alarm_categories, "smtp_down") {
         let reason = if smtp.error_msg.is_empty() { "Connection failed or timed out." } else { smtp.error_msg.clone() }
         alerts.push(ExtAlertItem {
             priority: 1,
@@ -1077,21 +1132,38 @@ priv fn build_smtp_alerts(smtp: SmtpProbeResult, imap: ImapStatusResult, prev_un
             title: "SMTP Unreachable (${ctx.smtp_host}:${ctx.smtp_port})",
             subtitle: "Mode: ${ctx.tls_mode.upper()}",
             body: "SMTP check failed for ${ctx.smtp_host}:${ctx.smtp_port}: ${reason}",
-            sound: "Sosumi",
-            popup: true,
+            sound: ctx.alarm_sound.clone(),
+            popup: ctx.alarm_popup,
         })
-    } else if ctx.cert_expiring {
+    } else if smtp.connected && ctx.cert_expiring && multi_select_contains(ctx.alarm_categories, "tls_cert_eol") {
         alerts.push(ExtAlertItem {
             priority: 1,
             fingerprint: "smtp_email|cert|${ctx.smtp_host}:${ctx.smtp_port}",
             title: "SMTP TLS Cert Expiring (${smtp.cert_days_left}d)",
             subtitle: "${ctx.smtp_host}:${ctx.smtp_port}",
             body: "TLS certificate for ${ctx.smtp_host}:${ctx.smtp_port} expires in ${smtp.cert_days_left} days (${smtp.cert_not_after}, threshold ${ctx.cert_warn_days}d).",
-            sound: "Sosumi",
-            popup: true,
+            sound: ctx.alarm_sound.clone(),
+            popup: ctx.alarm_popup,
         })
     }
-    if ctx.notify_unread && imap.ok && prev_unseen >= 0 && imap.unseen > prev_unseen {
+    if smtp.connected && ctx.dns_issue && multi_select_contains(ctx.alarm_categories, "dns_auth") {
+        let missing = missing_dns_auth_label(dns)
+        alerts.push(ExtAlertItem {
+            priority: 2,
+            fingerprint: "smtp_email|dns_auth|${ctx.mail_domain}",
+            title: "DNS Mail Auth Failure (${ctx.mail_domain})",
+            subtitle: "Missing: ${missing}",
+            body: "Domain ${ctx.mail_domain} is missing mail authentication DNS records (${missing}).",
+            sound: ctx.alarm_sound.clone(),
+            popup: ctx.alarm_popup,
+        })
+    }
+    if multi_select_contains(ctx.alarm_categories, "unread_mail")
+        && imap.ok
+        && prev_unseen >= 0
+        && imap.unseen > prev_unseen
+        && imap.unseen >= ctx.unread_threshold
+    {
         let delta = imap.unseen - prev_unseen
         alerts.push(ExtAlertItem {
             priority: 2,
@@ -1099,8 +1171,8 @@ priv fn build_smtp_alerts(smtp: SmtpProbeResult, imap: ImapStatusResult, prev_un
             title: "New Unread Email (+${delta})",
             subtitle: "${imap.unseen} unread in INBOX",
             body: "Mailbox on ${ctx.imap_host} now has ${imap.unseen} unread messages (${imap.messages} total).",
-            sound: "Ping",
-            popup: false,
+            sound: ctx.alarm_sound.clone(),
+            popup: ctx.alarm_popup,
         })
     }
     alerts
@@ -1235,7 +1307,7 @@ pub fn build_smtp_email_extension_output(
                 ExtActionSpec { id: "refresh", label: "Check Now" },
             ],
         },
-        alerts: build_smtp_alerts(smtp, imap, prev_unseen, ctx),
+        alerts: build_smtp_alerts(smtp, dns, imap, prev_unseen, ctx),
     }
     let new_unseen = if imap.ok { imap.unseen } else { prev_unseen }
     (out, new_unseen)
